@@ -77,7 +77,10 @@ def convert(data, group, adpcm, cut):
 def sector(answer, group=256):
     m = machine(); q = list(answer); m.on_read[0x0D] = lambda: q.pop(0)
     m.on_read[0x0B] = lambda: min(255, len(q))
-    go(m, 0, 'rx_sector', [A['buffer1'] & 255, A['buffer1'] >> 8, group // 16, group & 255])
+    go(m, 0, 'rx_sector', [A['buffer1'] & 255, A['buffer1'] >> 8, group // 16, group & 255, 3])
+    if m.sig & 1:                                   # the gap: 3 ticks
+        for i in range(3): assert m.sig == 5; m.tick_now(); m.run_pass()
+        assert m.sig == 0b10101; m.sig = 5
     return m.sig, bytes(m.ram[A['buffer1']:A['buffer1'] + group]), m
 
 

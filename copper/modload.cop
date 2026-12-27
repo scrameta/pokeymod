@@ -21,6 +21,7 @@ SIG_RX_OK  = 0                  ; the sector is in the buffer and its checksum i
 SIG_RX_BAD = 1                  ; NAK, ERROR or a wrong checksum
 SIG_RX_ACK = 2                  ; the drive took the command
 SIG_CV     = 3                  ; thread 1 is done
+SIG_RX_GAP = 4                  ; the gap after a good sector is over
 
 ; $0000-$01FF is the copper's context area, 64 bytes a thread. The copper only touches the parts
 ; of threads that have been started, so some tables take the place of threads 2 to 7. They are at
@@ -36,8 +37,9 @@ topbit     = shifts + 9         ; bit 0 -> bit 7
         .org $0200
 
 ; ---------------------------------------------------------------- thread 0: receive a sector
-; R0,R1 = the buffer, R2 = data bytes / 16, R3 = data bytes (0 = 256)
-RXCNT   = R4
+; R0,R1 = the buffer, R2 = data bytes / 16, R3 = data bytes (0 = 256), R4 = the gap afterwards, in ticks (1 ms)
+GAP     = R4
+RXCNT   = R8
 SUM     = R5
 STRAYS  = R6                    ; bytes that aren't an answer: how many since copper_on(), and the last one
 STRAY   = R7
@@ -89,6 +91,9 @@ rx_sector:
         SUB  SUM
         JNZ  rx_bad
         SIGNAL SIG_RX_OK
+@gap:   WAIT 1                  ; the drive isn't ready for a command at once. Timed here, so that what
+        DJNZ @gap, GAP          ; the 6502 does meanwhile counts
+        SIGNAL SIG_RX_GAP
         STOP
 rx_bad: SIGNAL SIG_RX_BAD
         STOP

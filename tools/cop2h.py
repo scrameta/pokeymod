@@ -20,7 +20,7 @@ def main():
     p = assemble(src); org, code = (p.org, p.code) if more else image(p)
     prefix = more[0] if more else 'COP'
     want = more[1:] or ('rx_sector', 'cv_init', 'cv_copy', 'cv_pcm', 'cv_adpcm', 'cv_flush', 'buffer0', 'buffer1', 'samples',
-            'SIG_RX_OK', 'SIG_RX_BAD', 'SIG_RX_ACK', 'SIG_CV')
+            'SIG_RX_OK', 'SIG_RX_BAD', 'SIG_RX_ACK', 'SIG_CV', 'SIG_RX_GAP')
     with open(out, 'w') as f:
         f.write('/* Made from %s by tools/%s (make copper). Do not edit. */\n' % (src, os.path.basename(__file__)))
         f.write('#define %s_ORG 0x%04Xu\n#define %s_SIZE %du\n' % (prefix, org, prefix, len(code)))

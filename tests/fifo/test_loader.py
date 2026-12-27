@@ -66,6 +66,13 @@ def in_folder(name, data, **k):
     print('%-34s same samples; FIFO %5s s' % (name, re.search(r'loaded in ([\d.]+) s', a.text).group(1)), flush=True)
 
 
+def gap_case():
+    """a drive that misses commands up to 7 ms after its answer: the gap must grow until it hears them"""
+    a = case('RespeQt busy for 1-7 ms', disks.sparta(MOD), MOD, drain=lambda: r.uniform(.001, .007))
+    n = int(re.search(r'gap (\d+) ms', a.text).group(1)); print('   gap %d ms, %d commands missed' % (n, a.missed))
+    assert 4 <= n <= 8 and a.missed <= 3
+
+
 SMALL = make([5000, 300, 2, 9999 // 2 * 2, 4096], loops=[(0, 2), (100, 200), (0, 2), (1234, 777 * 2)])
 HUGE = make([30001 * 2, 60000, 20000, 40002, 510, 3334], loops=[(0, 2), (30002, 20006), (6, 19994), (0, 40002)])
 r = random.Random(1)
@@ -103,6 +110,7 @@ CASES = {
     'div3': lambda: case('drive at divisor 3', disks.sparta(MOD), MOD, divisor=3),
     'errors': lambda: case('one bad answer in 6', disks.sparta(SMALL), SMALL,
                            fault=lambda n: r.choice(['nak', 'checksum', 'silent']) if r.random() < 1 / 6 else None),
+    'drain': lambda: gap_case(),
     'dies': lambda: case('drive stops answering', disks.sparta(SMALL), SMALL, use=False, fault=lambda n: n > 60 and 'nak'),
     'oldcore': lambda: case('core without FIFO', disks.sparta(SMALL), SMALL, use=False, fifo_core=False),
     'other': lambda: case('a file of that name, but not it', disks.sparta(SMALL[:1084] + b'x' + SMALL[1085:]), SMALL, use=False),

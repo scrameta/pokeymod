@@ -134,7 +134,7 @@ begin
     poke(16#0F#, 3); poke(16#04#, 0); poke(16#06#, 0); poke(16#08#, 16#28#); poke(16#0F#, 16#13#);
     ext(2, 8); ext(0, 16#BF#); ext(0, 0);
     poke(16#95#, 3); upload(PROG, ORG); upload(SECTOR, BUF0);
-    poke(16#95#, 1); poke(16#9A#, 255);
+    poke(16#9B#, 1); poke(16#9C#, 0); poke(16#95#, 9); poke(16#9A#, 255);     -- 1 ms ticks
     start(1, CVINIT, (0 => 1)); wait_sig(8, t);
     -- a try that gets no answer, with the command frame as src/fifo_sio.c sends it, and then another
     for try in 1 to 3 loop
@@ -148,7 +148,7 @@ begin
       poke(16#0F#, 16#13#); wait for 100 us;
       peek(16#0B#, v); if v /= 0 then report "bytes in the FIFO after the switch: " & integer'image(v); end if;
       ext(0, 0); poke(16#9A#, 7);
-      start(0, RX, (BUF1 mod 256, BUF1 / 256, 16, 0));
+      start(0, RX, (BUF1 mod 256, BUF1 / 256, 16, 0, 3));
       exit when try = 3;
       wait for 700 us;
       peek(16#9A#, v); if v /= 0 then report "FAIL: a signal without an answer, " & integer'image(v) severity error; bad := bad + 1; end if;
@@ -161,6 +161,8 @@ begin
     wait_sig(1, t); report "the sector is ready " & integer'image((now - t0) / 1 us) & " us after its last bit";
     peek(16#9A#, v); if v /= 4 then report "FAIL: signals " & integer'image(v) severity error; bad := bad + 1; end if;
     peek(16#99#, v); if v /= 0 then report "FAIL: a thread stopped with an error" severity error; bad := bad + 1; end if;
+    wait_sig(16, t); report "the gap of 3 ticks is over " & integer'image((now - t0) / 1 us) & " us after its last bit";
+    if now - t0 < 2 ms or now - t0 > 3200 us then report "FAIL: the gap" severity error; bad := bad + 1; end if;
     compare(EXPECT, DEST, "ADPCM");
     compare(SECTOR, BUF1, "sector");
     if bad = 0 then report "ALL PASSED"; end if;

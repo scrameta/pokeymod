@@ -15,7 +15,7 @@ COPPER_INSTR = 31e-6 / 96
 
 
 class Atari:
-    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, stray=(), drive=1, sdx_device=None, sio_errors=0):
+    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, stray=(), drive=1, sdx_device=None, sio_errors=0, drain=0):
         self.m = m = ObservableMemory(); self.cpu = c = MPU(memory=m)
         self.disk, self.data, self.divisor, self.fault, self.latency, self.sdx = disk, data, divisor, fault, latency, sdx
         # AspeQt's and RespeQt's speed: it changes after two command frames that they can't read, and a read
@@ -27,7 +27,8 @@ class Atari:
         self.ram = bytearray(65536); self.cop = Model(self.ram); self.cop.run_on = False
         self.cop.on_read[0x0B] = self.level; self.cop.on_read[0x0D] = self.serin
         self.slice_start = None; self.ptr = 0; self.cop.write = self.cop_write; self.ctime = 0.0; self.sigs = []; self.sig = 0
-        self.par = []; self.reg = {}; self.base = 0
+        self.par = []; self.reg = {}; self.base = 0; self.tick_at = None
+        self.drain = drain; self.deaf_until = 0.0; self.missed = 0     # like RespeQt: a COMMAND that starts this soon after an answer isn't seen
         # POKEY
         self.fifo = []; self.arrive = 0; self.border = self.default = 0x10; self.sioctl = 0; self.config = False
         self.frame = None; self.txdone = 0.0; self.txempty = 0.0; self.irqen = 0
@@ -59,17 +60,20 @@ class Atari:
     # ------------------------------------------------------------ the copper runs up to the present
     def copper(self):
         m = self.cop; now = self.now()
-        if self.ctime < now and not (m.queue or m.pick() is not None and m.run_on): self.ctime = now
+        if self.tick_at is None and self.ctime < now and not (m.queue or m.pick() is not None and m.run_on): self.ctime = now
         while self.ctime < now:
+            if self.tick_at is not None and self.ctime >= self.tick_at: m.tick_now(); self.tick_at += 0.001
             m.serve()
             t = m.pick() if m.run_on else None
-            if t is None: self.ctime = now; break
+            if t is None:
+                if self.tick_at is None or self.tick_at >= now: self.ctime = now; break
+                self.ctime = max(self.ctime, self.tick_at); continue
             m.cur = t; n = self.slice_start = m.instr; go = m.slice(t); self.slice_start = None
             self.ctime += (m.instr - n + 1) * COPPER_INSTR
             if m.sig: self.sigs.append((self.ctime, m.sig)); m.sig = 0
             if not go and bin(m.ready & m.running).count('1') == 1 and not m.queue:     # polling: on to the next byte
                 nx = [b[0] for b in self.fifo if b[0] > self.ctime]
-                self.ctime = max(self.ctime, min(now, nx[0]) if nx else now)
+                self.ctime = max(self.ctime, min([now] + nx[:1] + ([self.tick_at] if self.tick_at is not None else [])))
         while self.sigs and self.sigs[0][0] <= now: self.sig |= self.sigs.pop(0)[1]
         assert not m.err, 'the copper stopped with an error'
 
@@ -153,6 +157,8 @@ class Atari:
             if r == 0x95:
                 if v & 2: m.kill(0xFF); m.queue.clear(); self.sig = 0; self.sigs = []; self.par = []
                 m.run_on = bool(v & 1)
+                assert not v & 8 or (self.reg[0x9B], self.reg[0x9C]) == (1, 0)
+                self.tick_at = self.now() + 0.001 if v & 9 == 9 else None
             elif r == 0x98:
                 assert not m.queue; m.post(v & 7, self.reg[0x96] | self.reg[0x97] << 8, self.reg[0x9D], self.par); self.par = []
             elif r == 0x99: m.kill(v)
@@ -163,11 +169,14 @@ class Atari:
 
     # ------------------------------------------------------------ the drive
     def pbctl(self, a, v):
-        if v == 0x34: self.frame = []
+        if v == 0x34:
+            self.frame = []
+            if self.now() < self.deaf_until: self.missed += 1; self.unseen = True
+            else: self.unseen = False
         elif v == 0x3C and self.frame is not None:
             f, self.frame = self.frame, None
             assert self.now() >= self.txdone and self.reg[15] == 0x13
-            if len(f) == 5: self.answer(f)
+            if len(f) == 5 and not self.unseen: self.answer(f)
 
     @staticmethod
     def checksum(d):
@@ -194,7 +203,7 @@ class Atari:
         d = bytes(self.disk.s[n]); s = self.checksum(d); out = [(t, b) for b in self.stray[:1]] + [(t, ord('A'))] + [(t, b) for b in self.stray[1:]]; t += self.latency / 2
         for b in bytes([ord('C')]) + d + bytes([s ^ 1 if kind == 'checksum' else s]): t += 10 * bit; out.append((t, b))
         assert not self.fifo, 'a new command with the FIFO in use'
-        self.fifo += out
+        self.fifo += out; self.deaf_until = t + (self.drain() if self.drain else 0)
 
     # ------------------------------------------------------------ CIO and SIOV
     def sector_time(self, n):

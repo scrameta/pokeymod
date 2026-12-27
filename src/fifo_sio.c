@@ -28,6 +28,7 @@
 #pragma bss-name(push, "BSS")
 uint8_t fifo_folders, fifo_in_folder;
 static char full[128];              /* find_file()'s path */
+static char reason[170];            /* why the FIFO can't be used */
 #pragma bss-name(pop)
 
 /* POKEY 1 */
@@ -46,10 +47,13 @@ static char full[128];              /* find_file()'s path */
 #define REG_CSTART  0xD298u
 #define REG_CKILL   0xD299u
 #define REG_CSIG    0xD29Au
+#define REG_CTICKL  0xD29Bu
+#define REG_CTICKH  0xD29Cu
 #define REG_CBASE   0xD29Du
 #define REG_CPARAM  0xD29Eu
 #define CCTRL_RUN     0x01u
 #define CCTRL_STOPALL 0x02u
+#define CCTRL_MS      0x08u         /* CTICK is in ms */
 #define CCTRL_LATCH   0x40u
 /* with the config window open */
 #define REG_SIOBORDER   0xD21Au
@@ -69,6 +73,7 @@ static char full[128];              /* find_file()'s path */
 #define SIG_BAD     (1u << COP_SIG_RX_BAD)
 #define SIG_ACK     (1u << COP_SIG_RX_ACK)
 #define SIG_CV      (1u << COP_SIG_CV)
+#define SIG_GAP     (1u << COP_SIG_RX_GAP)
 
 /* Thread 0 counts bytes that come where the drive's answer should be, and skips them: R6, and R7 = the last. */
 #define STRAYS 0x0016u
@@ -81,10 +86,10 @@ static uint8_t  unit, divisor;
 static uint8_t  tries;
 #ifdef FIFO_TEST
 static uint8_t  deaf;               /* 1: send_command() doesn't start the copper */
-static uint8_t  lead = 16;          /* COMMAND before the first byte, in units of 2 scanlines */
+static uint8_t  lead = 8;           /* COMMAND before the first byte, in units of 2 scanlines */
 #else
 #define deaf 0
-#define lead 16                     /* 2 ms: AspeQt and RespeQt drop what comes before they see COMMAND */
+#define lead 8                      /* 1 ms: AspeQt and RespeQt drop what comes before they see COMMAND */
 #endif
 static uint8_t  par[5];             /* a thread's parameters */
 
@@ -117,7 +122,6 @@ static uint8_t  problem;
 #define PROBLEM_BYTES   2u          /* other bytes than the DOS reads */
 #define PROBLEM_READ    3u          /* rx_sector can't be read */
 #define PROBLEM_LINK    4u          /* rx_sector isn't part of the file */
-static char     reason[170];
 
 /* the conversion */
 static uint8_t  cv_busy, cv_shift, cv_adpcm;
@@ -228,7 +232,9 @@ static void copper_on(void)
     POKE(REG_RAMADDRH, STRAYS >> 8);
     POKE(REG_RAMDATAINC, 0);
     POKE(REG_CSIG, 0xFF);
-    POKE(REG_CCTRL, CCTRL_RUN);
+    POKE(REG_CTICKL, 1);                /* a tick each ms, for the gap */
+    POKE(REG_CTICKH, 0);
+    POKE(REG_CCTRL, CCTRL_RUN | CCTRL_MS);
 }
 
 /* ------------------------------------------------------------------ the serial port */
@@ -311,8 +317,8 @@ static void send_command(uint8_t command, uint16_t aux)
     POKE(REG_SKCTL, SKCTL_RECEIVE);
     lines(4);
     POKE(REG_CFGUNLOCK, 0x00);          /* empty the FIFO */
-    POKE(REG_CSIG, SIG_OK | SIG_BAD | SIG_ACK);
-    if (!deaf) start_thread(0, COP_RX_SECTOR, 4);
+    POKE(REG_CSIG, SIG_OK | SIG_BAD | SIG_ACK | SIG_GAP);
+    if (!deaf) start_thread(0, COP_RX_SECTOR, 5);
     lines(2);
     POKE(PBCTL, 0x3C);
     POKE(REG_POKEY_IRQEN, PEEK(POKMSK) & 0xC7u);
@@ -344,13 +350,25 @@ static uint8_t is_long(uint16_t sector)
     return dd && (sector > 3u || long_boot);
 }
 
+/* RespeQt misses a command that comes too soon after its last answer: it doesn't look at COMMAND until Linux
+ * tells it that the answer is out, and then a COMMAND that is low already isn't a new one. How long that takes
+ * depends on the PC (this is from the source of AspeQt, which RespeQt comes from), so the gap grows when a command isn't heard. The copper times it. */
+#define GAP_FIRST   2u              /* ms */
+#define GAP_STEP    2u
+#define GAP_MOST    20u
+static uint8_t gap;
+static uint8_t gap_runs;
+
 static void order(void)
 {
     uint16_t a = buffers[rx_buffer];
+    if (gap_runs) wait_signal(SIG_GAP, 4);
+    gap_runs = 0;
     par[0] = (uint8_t)a;
     par[1] = (uint8_t)(a >> 8);
     par[2] = is_long(rx_sector) ? 16u : 8u;
     par[3] = is_long(rx_sector) ? 0u : 128u;
+    par[4] = gap + 1u;                  /* the first tick can come at once */
     send_command(0x52, rx_sector);
 }
 
@@ -388,6 +406,7 @@ static uint8_t rx_finish(void)
             if (!(s & SIG_BAD)) s = wait_signal(SIG_OK | SIG_BAD, 250);
             if (s & SIG_OK) {
                 ++sectors;
+                gap_runs = 1;
                 return 0;
             }
             failure = s ? FAIL_BAD_DATA : FAIL_NO_DATA;
@@ -406,6 +425,7 @@ static uint8_t rx_finish(void)
             return 1;
         }
         ++retries[failure];
+        if (failure == FAIL_NO_ACK && sectors && gap < GAP_MOST) gap += GAP_STEP;
         if (retry_count < RETRIES_KEPT) retry_at[retry_count++] = rx_sector;
         order();
     }
@@ -806,6 +826,8 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     spartados = 0;
     long_boot = 0;
     sectors = 0;
+    gap = GAP_FIRST;
+    gap_runs = 0;
     memset(retries, 0, sizeof retries);
     retry_count = 0;
     copper_on();
@@ -950,9 +972,11 @@ void fifo_close(void)
     wait_cv();
     rx_drop();
     POKE(REG_CCTRL, CCTRL_STOPALL);
+    POKE(REG_CTICKL, 0);                /* the usual tick */
+    POKE(REG_CTICKH, 0);
     ram_read(STRAYS, tail, 2);
-    printf("SIO FIFO: %u sectors, %u stray bytes\nRetries: %u no answer, %u refused,\n %u no data, %u bad data\n",
-           sectors, tail[0], retries[0], retries[1], retries[2], retries[3]);
+    printf("SIO FIFO: %u sectors, %u stray bytes, gap %u ms\nRetries: %u no answer, %u refused,\n %u no data, %u bad data\n",
+           sectors, tail[0], gap, retries[0], retries[1], retries[2], retries[3]);
     if (retry_count) {
         printf(" at");
         for (i = 0; i < retry_count; i++) printf(" %u", retry_at[i]);

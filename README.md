@@ -83,6 +83,10 @@ FIFO OFF    off
 `fifotest.xex D1:` looks for faults: it reads sector 1 through the FIFO with the 6502 and with the copper, and
 compares the bytes with the ones that the OS reads. It writes nothing to the disk.
 
+`fifotest.xex D1: S` counts the commands that the drive misses with gaps of 0 to 12 ms after its last answer.
+RespeQt can miss a command that comes too soon. The loader starts with a gap of 2 ms and adds 2 ms each time a
+command isn't heard; it prints the gap it ended with.
+
 To boot SpartaDOS X at divisor 0: start with a divisor that works, run `FIFO`, set the drive (RespeQt) to
 divisor 0, and cold reboot without switching off. The MOD loader leaves the setting as it was.
 
