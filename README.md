@@ -61,6 +61,20 @@ command frames, finds the next sector and shows the progress.
 the 6502 encoder's, on the core's copper model and VHDL (needs atari_xl_fpga beside this repo, and GHDL);
 `tests/fifo/test_loader.py` runs `modload.xex` on a simulated Atari with a disk drive.
 
+### FIFO.XEX: the SIO FIFO for all programs
+
+`fifo.xex` turns the receive FIFO on for the DOS and everything else that reads at high speed, so that low
+POKEY divisors work with the screen on. The setting stays through a cold reboot until the power goes off.
+
+```
+FIFO        on for divisors 0-15
+FIFO n      on for divisors below n (1-63)
+FIFO OFF    off
+```
+
+To boot SpartaDOS X at divisor 0: start with a divisor that works, run `FIFO`, set the drive (RespeQt) to
+divisor 0, and cold reboot without switching off. The MOD loader leaves the setting as it was.
+
 ### Channel Mapping
 
 | MOD Channel | PokeyMAX HW Channel | Audio Output |

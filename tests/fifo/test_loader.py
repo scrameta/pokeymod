@@ -39,7 +39,7 @@ def case(name, disk, data, use=True, arg='D1:MUSIC>AGEND.MOD', **k):
     used = 'SIO FIFO, POKEY' in a.text and 'read error' not in a.text
     assert used == use, a.text
     for i in range(32): assert got[i] == want[i], (name, 'sample', i, got[i][:5], want[i][:5])
-    assert a.sioctl == 0 or not a.fifo_core or not a.commands
+    if a.fifo_core: assert a.sioctl == 0 and a.border == a.default == 0x10, 'the FIFO is not as it was'
     t = [re.search(r'loaded in ([\d.]+) s', x.text).group(1) for x in (plain, a)]
     note = '' if used else ' (%s)' % re.search(r'No SIO FIFO: (.*)|SIO FIFO: (read error)', a.text).group(0)
     print('%-34s same samples; plain %5s s, FIFO %5s s%s' % (name, *t, note), flush=True)
@@ -58,6 +58,8 @@ CASES = {
     'cwd': lambda: case('current directory', disks.sparta(SMALL), SMALL, arg='AGEND.MOD', cwd='>MUSIC'),
     'cwd2': lambda: case('current directory with D1:', disks.sparta(SMALL), SMALL, arg='D1:AGEND.MOD', cwd='>MUSIC'),
     'slow': lambda: case('drive at divisor 8', disks.sparta(SMALL), SMALL, divisor=8),
+    'div2': lambda: case('drive at divisor 2', disks.sparta(MOD), MOD, divisor=2),
+    'div3': lambda: case('drive at divisor 3', disks.sparta(MOD), MOD, divisor=3),
     'errors': lambda: case('one bad answer in 6', disks.sparta(SMALL), SMALL,
                            fault=lambda n: r.choice(['nak', 'checksum', 'silent']) if r.random() < 1 / 6 else None),
     'dies': lambda: case('drive stops answering', disks.sparta(SMALL), SMALL, use=False, fault=lambda n: n > 60 and 'nak'),

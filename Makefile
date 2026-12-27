@@ -7,6 +7,7 @@
 #   make test4       - first row trigger test
 #   make test5       - deferred VBI hook counter test
 #   make test6       - PokeyMAX sample IRQ counter test
+#   make fifo.xex    - turns PokeyMAX's SIO FIFO on for all programs
 #   make all         - build everything
 #   make clean       - remove all build artefacts
 
@@ -51,7 +52,7 @@ TEST56_S = src/vbi_handler.s
 TEST56_COMPAT_S = src/loop_handler_irq_compat.s
 
 #all: modplay.xex modload.xex modply.xex test2.xex test3.xex test3ad.xex test4.xex test5.xex test6.xex test7.xex test8.xex 
-all: modplay.xex modload.xex modply.xex test2.xex test3.xex test3ad.xex test4.xex test5.xex 
+all: modplay.xex modload.xex modply.xex fifo.xex test2.xex test3.xex test3ad.xex test4.xex test5.xex 
 .PHONY: all player test2 test3 test3-adpcm test4 test5 test6 test7 test8 test9 test9b test10 test11 test-adpcm-linux copper test-fifo clean
 
 # The FIFO loader's copper program. Its header is in git, so this needs Python only after a change.
@@ -74,6 +75,10 @@ modply.xex: $(PLAYER_C) $(PLAYER_S)
 	cl65 $(CFLAGSPLAY) -t $(TARGET) -m modply.map \
 	     -o modply.xex src/player_main.c $(PLAYER_C) $(PLAYER_S)
 	@echo "Built: modply.xex ($$(wc -c < modply.xex) bytes)"
+
+fifo.xex: src/fifo_main.c include/pokeymax.h
+	cl65 $(CFLAGS) --start-addr 0x2400 -o fifo.xex src/fifo_main.c
+	@echo "Built: fifo.xex ($$(wc -c < fifo.xex) bytes)"
 
 modplay.xex: modply.xex modload.xex
 	#./xex-filter.pl -o modplay.xex -i 1,2,3,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,5,6,7,8 -w738=10241,130=0,0,0,0,0,0,0,0,0,0,0,0,0,0 modload.xex modply.xex

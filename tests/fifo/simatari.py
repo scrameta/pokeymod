@@ -26,7 +26,7 @@ class Atari:
         self.ptr = 0; self.cop.write = self.cop_write; self.ctime = 0.0; self.sigs = []; self.sig = 0
         self.par = []; self.reg = {}; self.base = 0
         # POKEY
-        self.fifo = []; self.arrive = 0; self.border = 0; self.sioctl = 0; self.config = False
+        self.fifo = []; self.arrive = 0; self.border = self.default = 0x10; self.sioctl = 0; self.config = False
         self.frame = None; self.txdone = 0.0; self.txempty = 0.0; self.irqen = 0
         m.subscribe_to_read(range(0xD200, 0xD300), self.rd); m.subscribe_to_write(range(0xD200, 0xD300), self.wr)
         m.subscribe_to_write([0xD303], self.pbctl); m.subscribe_to_read([0xD40B], lambda a: int(self.now() * 15600) % 312 // 2)
@@ -99,7 +99,7 @@ class Atari:
     def rd(self, a):
         r = a & 255
         if self.config and 0x10 <= r < 0x30:
-            return {0x11: 0xA0, 0x17: 0 if self.fifo_core else 0x80, 0x1A: 5, 0x1C: 1, 0x20: 0x0F if self.fifo_core else 0,
+            return {0x11: 0xA0, 0x17: 0 if self.fifo_core else 0x80, 0x1A: self.default, 0x1C: 1, 0x20: 0x0F if self.fifo_core else 0,
                     0x22: self.sioctl}.get(r, 0xFF)
         if r == 0x1C: return 1
         if r == 0x0E:
@@ -114,7 +114,9 @@ class Atari:
         if r == 0x0C:
             self.config = v == 0x3F
             if v < 0x80 and v != 0x3F: self.fifo = [b for b in self.fifo if b[0] > self.now()]
-            elif v >= 0x80: self.border = v & 63
+            elif v >= 0x80:
+                self.border = v & 63
+                if v >= 0xC0: self.default = v & 63
         elif self.config and 0x10 <= r < 0x30:
             assert r == 0x22; self.sioctl = v
         elif r == 0x0D:
