@@ -335,13 +335,24 @@ static void rx_start(uint16_t sector, uint8_t buffer)
     order();
 }
 
+/* What went wrong at the last try. */
+static uint8_t failure;
+#define FAIL_NO_ACK     0u
+#define FAIL_NAK        1u
+#define FAIL_NO_DATA    2u
+#define FAIL_BAD_DATA   3u
+
 static uint8_t rx_finish(void)
 {
-    uint8_t n;
+    uint8_t n, s;
     rx_busy = 0;
     for (n = tries; ; ) {
-        if (wait_signal(SIG_ACK | SIG_BAD, 8) & SIG_ACK) {
-            if (wait_signal(SIG_OK | SIG_BAD, 250) & SIG_OK) return 0;
+        s = wait_signal(SIG_ACK | SIG_BAD, 8);
+        failure = s ? FAIL_NAK : FAIL_NO_ACK;
+        if (s & SIG_ACK) {
+            if (!(s & SIG_BAD)) s = wait_signal(SIG_OK | SIG_BAD, 250);
+            if (s & SIG_OK) return 0;
+            failure = s ? FAIL_BAD_DATA : FAIL_NO_DATA;
         }
         while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
         POKE(REG_CKILL, 1);
@@ -349,7 +360,9 @@ static uint8_t rx_finish(void)
             problem = PROBLEM_READ;
             return 1;
         }
-        pause_frames(10);               /* let the rest of a bad answer pass */
+        /* Let the rest of a bad answer pass. RespeQt needs longer when it doesn't answer at all: it is at
+         * another speed then, waits 0.5 s for the end of each command, and changes after two of them. */
+        pause_frames(failure == FAIL_NO_ACK ? 28 : 10);
         order();
     }
 }
@@ -629,6 +642,28 @@ static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t 
     return !same_bytes(check, len);
 }
 
+static const char *explain_read(char *to)
+{
+    static const char *const text[4] = { "no answer", "refused", "no data", "bad data" };
+    sprintf(to, "sector %u: %s, divisor %u", rx_sector, text[failure], divisor);
+    return reason;
+}
+
+/* The first sector, at the drive's speed or else at the normal one. */
+static uint8_t first_sector(void)
+{
+    tries = 6;
+    rx_start(1, 1);
+    if (!rx_finish()) return 0;
+    if (divisor == 0x28u) return 1;
+    explain_read(reason);
+    printf("SIO FIFO: %s\n", reason);
+    divisor = 0x28;
+    serial_on();
+    rx_start(1, 1);
+    return rx_finish();
+}
+
 /* A message for the last problem */
 static const char *explain(void)
 {
@@ -642,7 +677,7 @@ static const char *explain(void)
         sprintf(to, "the file has other bytes (sector %u)", rx_sector);
         break;
     case PROBLEM_READ:
-        sprintf(to, "can't read sector %u", rx_sector);
+        explain_read(to);
         break;
     default:
         sprintf(to, "the file's sectors end (sector %u)", rx_sector);
@@ -672,7 +707,6 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     if (os_command(0x3F, 1) && map[0] < 0x28u) divisor = map[0];
 
     is_open = 1;
-    tries = 4;
     rx_busy = 0;
     cv_busy = 0;
     cur = 0;
@@ -681,8 +715,8 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     copper_on();
     serial_on();
 
-    rx_start(1, 1);
-    if (rx_finish()) goto no_answer;
+    if (first_sector()) goto no_answer;
+    tries = 4;
     ram_read(buffers[1], map, 128);
     if (map[7] == 0x80u) {
         spartados = 1;
@@ -717,7 +751,7 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
 
 no_answer:
     fifo_close();
-    return "no answer from the drive";
+    return explain_read(reason);
 }
 
 /* ------------------------------------------------------------------ loading */

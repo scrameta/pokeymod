@@ -15,9 +15,12 @@ COPPER_INSTR = 31e-6 / 96
 
 
 class Atari:
-    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd=''):
+    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False):
         self.m = m = ObservableMemory(); self.cpu = c = MPU(memory=m)
         self.disk, self.data, self.divisor, self.fault, self.latency, self.sdx = disk, data, divisor, fault, latency, sdx
+        # AspeQt's and RespeQt's speed: it changes after two command frames that they can't read, and a read
+        # of a frame takes up to 0.5 s
+        self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
         self.fifo_core = fifo_core; self.extra = 0.0; self.text = ''; self.fpos = 0; self.is_open = False
         self.commands = 0; self.cio_bytes = 0; self.high_speed_ok = 0
         # the copper and the sample RAM
@@ -155,7 +158,14 @@ class Atari:
     def answer(self, f):
         self.commands += 1
         assert self.checksum(f[:4]) == f[4] and f[1] == 0x52
-        if f[0] != 0x31 or self.reg[4] not in (self.divisor, 0x28): return
+        if f[0] != 0x31 or self.reg[4] not in (0x28, self.divisor if not self.only_slow else 0x28): return
+        if self.respeqt:
+            if self.now() < self.reading: return
+            if self.fast != (self.reg[4] != 0x28):
+                self.reading = self.now() + 0.5; self.bad += 1
+                if self.bad == 2: self.bad = 0; self.fast = not self.fast
+                return
+            self.bad = 0
         n = f[2] | f[3] << 8; bit = 2 * (self.reg[4] + 7) / PHI2
         kind = self.fault(self.commands) if self.fault else None
         if kind == 'silent': return
@@ -197,7 +207,7 @@ class Atari:
 
     def sio(self):
         m = self.m; buf = m[0x304] | m[0x305] << 8; cmd = m[0x302]; m[0x303] = 1
-        self.extra += 0.02
+        self.extra += 0.02; self.fast = False
         if cmd == 0x53: d = [0x20 if self.disk.dd else 0, 255, 224, 0]
         elif cmd == 0x3F: d = [self.divisor]
         else: assert 0
