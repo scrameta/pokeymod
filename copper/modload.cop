@@ -1,4 +1,4 @@
-; modload.cop - the MOD loader's copper program (SIO receive FIFO, copper_spec.md v0.12)
+; modload.cop - the MOD loader's copper program (SIO receive FIFO, copper_spec.md v0.14)
 ;
 ; Thread 0 receives a disk sector: ACK, COMPLETE, the data and the checksum go from the
 ;   SIO FIFO into one of two buffers in sample RAM, and the checksum is verified there.
