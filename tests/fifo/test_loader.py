@@ -72,6 +72,7 @@ CASES = {
     'respeqt': lambda: case('RespeQt at 19200 after the OS', disks.sparta(SMALL), SMALL, respeqt=True),
     'onlyslow': lambda: case('high speed never works', disks.sparta(SMALL), SMALL, only_slow=True),
     'refused': lambda: case('sector 1 refused', disks.sparta(SMALL), SMALL, use=False, fault=lambda n: 'nak'),
+    'noise': lambda: case('a byte of noise in each command', disks.sparta(SMALL), SMALL, noise=True),
     'slow': lambda: case('drive at divisor 8', disks.sparta(SMALL), SMALL, divisor=8),
     'div2': lambda: case('drive at divisor 2', disks.sparta(MOD), MOD, divisor=2),
     'div3': lambda: case('drive at divisor 3', disks.sparta(MOD), MOD, divisor=3),

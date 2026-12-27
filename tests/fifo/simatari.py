@@ -15,12 +15,12 @@ COPPER_INSTR = 31e-6 / 96
 
 
 class Atari:
-    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False):
+    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False):
         self.m = m = ObservableMemory(); self.cpu = c = MPU(memory=m)
         self.disk, self.data, self.divisor, self.fault, self.latency, self.sdx = disk, data, divisor, fault, latency, sdx
         # AspeQt's and RespeQt's speed: it changes after two command frames that they can't read, and a read
         # of a frame takes up to 0.5 s
-        self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
+        self.noise = noise; self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
         self.fifo_core = fifo_core; self.extra = 0.0; self.text = ''; self.fpos = 0; self.is_open = False
         self.commands = 0; self.cio_bytes = 0; self.high_speed_ok = 0
         # the copper and the sample RAM
@@ -125,7 +125,9 @@ class Atari:
         elif r == 0x0D:
             assert self.reg[15] == 0x23; bit = 2 * (self.reg[4] + 7) / PHI2; t = max(self.now(), self.txdone)
             self.txempty = t; self.txdone = t + 10 * bit
-            if self.frame is not None: self.frame.append(v)
+            if self.frame is not None:
+                self.frame.append(v)
+                if self.noise and len(self.frame) == 3: self.fifo.append((t, 0xFF))
         elif r == 0x0E: self.irqen = v
         elif r in (0x84, 0x85, 0x87): self.quiet(); self.ramport(r, v)
         elif 0x95 <= r <= 0x9E:
@@ -210,6 +212,7 @@ class Atari:
         self.extra += 0.02; self.fast = False
         if cmd == 0x53: d = [0x20 if self.disk.dd else 0, 255, 224, 0]
         elif cmd == 0x3F: d = [self.divisor]
+        elif cmd == 0x52: d = self.disk.s[m[0x30A]]
         else: assert 0
         assert m[0x308] == len(d)
         for i, b in enumerate(d): m[buf + i] = b

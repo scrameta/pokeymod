@@ -96,7 +96,7 @@ static uint8_t  problem;
 #define PROBLEM_BYTES   2u          /* other bytes than the DOS reads */
 #define PROBLEM_READ    3u          /* rx_sector can't be read */
 #define PROBLEM_LINK    4u          /* rx_sector isn't part of the file */
-static char     reason[100];
+static char     reason[128];
 
 /* the conversion */
 static uint8_t  cv_busy, cv_shift, cv_adpcm;
@@ -254,6 +254,8 @@ static void wait_irqst(uint8_t bit)
     while ((PEEK(REG_IRQST) & bit) && --n) { }
 }
 
+/* The copper starts to listen when the frame is out: whatever the FIFO got before that isn't an answer.
+ * A drive doesn't answer until COMMAND ends. */
 static void send_command(uint8_t command, uint16_t aux)
 {
     static uint8_t frame[5];
@@ -282,14 +284,18 @@ static void send_command(uint8_t command, uint16_t aux)
     }
     wait_irqst(0x08);                   /* the last bit is out */
     POKE(REG_SKCTL, SKCTL_RECEIVE);
-    lines(6);
+    lines(4);
+    POKE(REG_CFGUNLOCK, 0x00);          /* empty the FIFO */
+    POKE(REG_CSIG, SIG_OK | SIG_BAD | SIG_ACK);
+    start_thread(0, COP_RX_SECTOR, 4);
+    lines(2);
     POKE(PBCTL, 0x3C);
     POKE(REG_POKEY_IRQEN, PEEK(POKMSK) & 0xC7u);
     CLI();
 }
 
 /* A command to the drive through the OS, before the copper takes the port. Returns 1 if it worked. */
-static uint8_t os_command(uint8_t command, uint8_t n)
+static uint8_t os_command(uint8_t command, uint8_t n, uint8_t aux)
 {
     DCB[0] = 0x31;
     DCB[1] = unit;
@@ -300,7 +306,7 @@ static uint8_t os_command(uint8_t command, uint8_t n)
     DCB[6] = 3;
     DCB[8] = n;
     DCB[9] = 0;
-    DCB[10] = 0;
+    DCB[10] = aux;
     DCB[11] = 0;
     __asm__("jsr $E459");
     return DCB[3] == 1u;
@@ -316,13 +322,10 @@ static uint8_t is_long(uint16_t sector)
 static void order(void)
 {
     uint16_t a = buffers[rx_buffer];
-    POKE(REG_CFGUNLOCK, 0x00);          /* empty the FIFO */
-    POKE(REG_CSIG, SIG_OK | SIG_BAD | SIG_ACK);
     par[0] = (uint8_t)a;
     par[1] = (uint8_t)(a >> 8);
     par[2] = is_long(rx_sector) ? 16u : 8u;
     par[3] = is_long(rx_sector) ? 0u : 128u;
-    start_thread(0, COP_RX_SECTOR, 4);
     send_command(0x52, rx_sector);
 }
 
@@ -644,8 +647,14 @@ static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t 
 
 static const char *explain_read(char *to)
 {
-    static const char *const text[4] = { "no answer", "refused", "no data", "bad data" };
-    sprintf(to, "sector %u: %s, divisor %u", rx_sector, text[failure], divisor);
+    static const char *const text[4] = { "no answer", "answer", "no data", "bad data" };
+    uint8_t n = sprintf(to, "D%u sector %u: %s", unit, rx_sector, text[failure]);
+    if (failure == FAIL_NAK) {                      /* 'N' = $4E is a refusal, other bytes are noise */
+        uint8_t b;
+        ram_read(buffers[rx_buffer], &b, 1);
+        n += sprintf(to + n, " $%02X", b);
+    }
+    sprintf(to + n, ", divisor %u", divisor);
     return reason;
 }
 
@@ -701,10 +710,10 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     if (*filename++ != ':') return "not a D: file";
 
     /* the drive's speed, and its sector size (SpartaDOS disks have that on the disk too) */
-    if (!os_command(0x53, 4)) return "not an SIO drive";
+    if (!os_command(0x53, 4, 0)) return "not an SIO drive";
     dd = (map[0] & 0x20u) != 0u;
     divisor = 0x28;
-    if (os_command(0x3F, 1) && map[0] < 0x28u) divisor = map[0];
+    if (os_command(0x3F, 1, 0) && map[0] < 0x28u) divisor = map[0];
 
     is_open = 1;
     rx_busy = 0;
@@ -750,8 +759,12 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     return 0;
 
 no_answer:
+    explain_read(reason);
     fifo_close();
-    return explain_read(reason);
+    os_command(0x52, 128, 1);
+    sprintf(reason + strlen(reason), "\n(the OS gets status %u, first bytes\n%02X %02X %02X %02X %02X %02X %02X %02X)", DCB[3],
+            map[0], map[1], map[2], map[3], map[4], map[5], map[6], map[7]);
+    return reason;
 }
 
 /* ------------------------------------------------------------------ loading */
