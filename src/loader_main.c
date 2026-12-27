@@ -17,9 +17,11 @@
 
 static void usage(void)
 {
-    printf("Usage: modplay.xex [/N] [/T] [modfile]\n");
+    printf("Usage: modplay.xex [/N] [/T] [/S] [/W]\n       [modfile]\n");
     printf("  /N  legacy NTSC speed-only tempo\n");
     printf("  /T  POKEY timer IRQ tick timing\n");
+    printf("  /S  plain SIO, without FIFO and copper\n");
+    printf("  /W  wait for a key after loading\n");
     printf("  /?  show this help\n");
 }
 
@@ -45,12 +47,17 @@ int main(int argc, char *argv[])
     const char *filename = "D1:MOD.DAT";
     char resolved[64];
     int i;
+    uint8_t wait_key = 0;
 
     for (i = 1; i < argc; i++) {
         if (is_option(argv[i], 'N')) {
             mod_set_legacy_tempo_pal(0u);
         } else if (is_option(argv[i], 'T')) {
             mod_set_timer_timing(1u);
+        } else if (is_option(argv[i], 'S')) {
+            mod_set_fifo_loading(0u);
+        } else if (is_option(argv[i], 'W')) {
+            wait_key = 1u;
         } else if (argv[i][0] == '/' && argv[i][1] == '?' && argv[i][2] == '\0') {
             usage();
             quit_to_dos();
@@ -69,6 +76,11 @@ int main(int argc, char *argv[])
     }
 
     load_patterns_to_banks();
+
+    if (wait_key) {
+        printf("\nPress a key\n");
+        cgetc();
+    }
 
     clrscr();	    
     printf("Loading player...\n");

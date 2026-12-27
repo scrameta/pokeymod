@@ -76,6 +76,7 @@ void    pokeymax_mock_poke(uint16_t addr, uint8_t val);
 #define CAP_SAMPLE_64K  0x80
 
 #define RTCLOK      0x0014U
+#define REG_PAL     0xD014U  /* GTIA: bits 1-3 are 0 on PAL */
 #define CH          0x02FCU
 
 #endif

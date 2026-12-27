@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""test_loader.py [CASE...] - modload.xex on simatari.py: the FIFO loader must leave the same samples as the
+plain loader (/S), on every kind of disk, with bad answers from the drive, and when it can't be used.
+PYTHONPATH needs py65 and atari_xl_fpga's copper_tools. Needs modload.xex and modload.map (make modload.xex)."""
+import os, random, re, sys
+HERE = os.path.dirname(os.path.abspath(__file__)); TOP = os.path.join(HERE, '..', '..')
+from simatari import Atari, labels
+import disks
+
+XEX = open(os.path.join(TOP, 'modload.xex'), 'rb').read(); LAB = labels(os.path.join(TOP, 'modload.map'))
+MOD = open(os.path.join(TOP, 'mods', 'agend.mod'), 'rb').read()
+MODSIZE = 0x3E6
+
+
+def make(lengths, patterns=2, loops=()):
+    """a MOD of noise with these sample lengths"""
+    r = random.Random(3); h = bytearray(1084); d = b''
+    for i, n in enumerate(lengths):
+        o = 20 + 30 * i; h[o + 22:o + 24] = (n // 2).to_bytes(2, 'big'); h[o + 25] = 64
+        s, l = loops[i] if i < len(loops) else (0, 2)
+        h[o + 26:o + 30] = (s // 2).to_bytes(2, 'big') + (l // 2).to_bytes(2, 'big'); d += r.randbytes(n)
+    h[950] = patterns; h[952:952 + patterns] = bytes(range(patterns)); h[1080:1084] = b'M.K.'
+    return bytes(h) + r.randbytes(1024 * patterns) + d
+
+
+def load(disk, data, args, **k):
+    a = Atari(XEX, LAB, disk, data, args, **k).run()
+    b = a.struct(MODSIZE); assert '<exit>' not in a.text, a.text
+    out = []
+    for i in range(32):
+        e = b[MODSIZE - 2 - 384 + 12 * i:][:12]; w = lambda o: e[o] | e[o + 1] << 8
+        out.append((w(0), e[2], w(3), w(5), e[11], bytes(a.ram[w(7):w(7) + w(9)]) if w(0) else b''))
+    return a, out
+
+
+def case(name, disk, data, use=True, arg='D1:MUSIC>AGEND.MOD', **k):
+    plain, want = load(disk, data, '/S ' + arg, divisor=k.get('divisor', 0))
+    a, got = load(disk, data, arg, **k)
+    used = 'SIO FIFO, POKEY' in a.text and 'read error' not in a.text
+    assert used == use, a.text
+    for i in range(32): assert got[i] == want[i], (name, 'sample', i, got[i][:5], want[i][:5])
+    assert a.sioctl == 0 or not a.fifo_core or not a.commands
+    t = [re.search(r'loaded in ([\d.]+) s', x.text).group(1) for x in (plain, a)]
+    note = '' if used else ' (%s)' % re.search(r'No SIO FIFO: (.*)|SIO FIFO: (read error)', a.text).group(0)
+    print('%-34s same samples; plain %5s s, FIFO %5s s%s' % (name, *t, note), flush=True)
+    return a
+
+
+SMALL = make([5000, 300, 2, 9999 // 2 * 2, 4096], loops=[(0, 2), (100, 200), (0, 2), (1234, 777 * 2)])
+HUGE = make([30001 * 2, 60000, 20000, 40002, 510, 3334], loops=[(0, 2), (30002, 20006), (6, 19994), (0, 40002)])
+r = random.Random(1)
+CASES = {
+    'agend': lambda: case('agend.mod, SpartaDOS 256', disks.sparta(MOD), MOD),
+    'sd': lambda: case('agend.mod, SpartaDOS 128', disks.sparta(MOD, dd=False), MOD),
+    'dos2': lambda: case('PCM, DOS 2', disks.dos2(SMALL), SMALL, arg='D1:X.MOD'),
+    'mydos': lambda: case('agend.mod, MyDOS 256, 16-bit links', disks.dos2(MOD, dd=True, mydos=True), MOD, arg='D1:X.MOD'),
+    'huge': lambda: case('190K: ADPCM and averaging', disks.sparta(HUGE), HUGE),
+    'cwd': lambda: case('current directory', disks.sparta(SMALL), SMALL, arg='AGEND.MOD', cwd='>MUSIC'),
+    'cwd2': lambda: case('current directory with D1:', disks.sparta(SMALL), SMALL, arg='D1:AGEND.MOD', cwd='>MUSIC'),
+    'slow': lambda: case('drive at divisor 8', disks.sparta(SMALL), SMALL, divisor=8),
+    'errors': lambda: case('one bad answer in 6', disks.sparta(SMALL), SMALL,
+                           fault=lambda n: r.choice(['nak', 'checksum', 'silent']) if r.random() < 1 / 6 else None),
+    'dies': lambda: case('drive stops answering', disks.sparta(SMALL), SMALL, use=False, fault=lambda n: n > 60 and 'nak'),
+    'oldcore': lambda: case('core without FIFO', disks.sparta(SMALL), SMALL, use=False, fifo_core=False),
+    'other': lambda: case('a file of that name, but not it', disks.sparta(SMALL[:1084] + b'x' + SMALL[1085:]), SMALL, use=False),
+    'full': lambda: case('62K of PCM, to the last byte', disks.sparta(FULL), FULL),
+}
+FULL = make([62464, 1024])
+if __name__ == "__main__":
+    for n in sys.argv[1:] or CASES: CASES[n]()

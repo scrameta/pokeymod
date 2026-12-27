@@ -109,6 +109,7 @@
  * Atari OS addresses used by the player
  * ------------------------------------------------------- */
 #define RTCLOK      0x0014U  /* VBI frame counter (increments each VBI) */
+#define REG_PAL     0xD014U  /* GTIA: bits 1-3 are 0 on PAL */
 #define CH          0x02FCU  /* last key pressed (ATASCII), 255=none */
 
 #endif /* POKEYMAX_H */

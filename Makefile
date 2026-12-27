@@ -21,9 +21,9 @@ ASFLAGS = -t $(TARGET)
 SHARED_C = src/pokeymax_hw.c src/adpcm.c
 
 # --- Main loader and player ---
-LOADER_C = src/mod_loader.c src/app_loader.c src/mod.c src/mod_default_progress_plugin.c src/mod_pattern_bank_loader.c src/cio_file.c src/cio_call.s src/sdx_path.c \
+LOADER_C = src/mod_loader.c src/app_loader.c src/mod.c src/mod_default_progress_plugin.c src/mod_pattern_bank_loader.c src/cio_file.c src/cio_call.s src/sdx_path.c src/fifo_sio.c \
            $(SHARED_C)
-LOADER_S = src/memcpy_banked.s src/adpcm_encode_block_asm.s
+LOADER_S = src/fifo_code.s src/memcpy_banked.s src/adpcm_encode_block_asm.s
 
 PLAYER_C = src/app_player.c src/app_player_core.c src/modplayer.c src/chan_base.c \
            src/pokeymax_hw.c src/tables.c src/mod_pattern_bank.c src/mod.c
@@ -52,9 +52,20 @@ TEST56_COMPAT_S = src/loop_handler_irq_compat.s
 
 #all: modplay.xex modload.xex modply.xex test2.xex test3.xex test3ad.xex test4.xex test5.xex test6.xex test7.xex test8.xex 
 all: modplay.xex modload.xex modply.xex test2.xex test3.xex test3ad.xex test4.xex test5.xex 
-.PHONY: all player test2 test3 test3-adpcm test4 test5 test6 test7 test8 test9 test9b test10 test11 test-adpcm-linux clean
+.PHONY: all player test2 test3 test3-adpcm test4 test5 test6 test7 test8 test9 test9b test10 test11 test-adpcm-linux copper test-fifo clean
 
-modload.xex: $(LOADER_C) $(LOADER_S)
+# The FIFO loader's copper program. Its header is in git, so this needs Python only after a change.
+copper: include/modload_cop.h
+include/modload_cop.h: copper/modload.cop tools/cop2h.py tools/copasm.py
+	python3 tools/cop2h.py copper/modload.cop $@
+
+# The copper program on the core's own copper model and VHDL
+POKEYV2 = ../atari_xl_fpga/atari_800xl/atari_chips/pokeyv2
+test-fifo: include/modload_cop.h
+	python3 tests/fifo/test_convert.py $(POKEYV2)/copper_tools
+	tests/fifo/run_vhdl.sh $(POKEYV2)
+
+modload.xex: include/modload_cop.h $(LOADER_C) $(LOADER_S)
 	cl65 $(CFLAGSLOAD) -t $(TARGET) -m modload.map \
 	     -o modload.xex src/loader_main.c $(LOADER_C) $(LOADER_S)
 	@echo "Built: modload.xex ($$(wc -c < modload.xex) bytes)"
@@ -68,7 +79,7 @@ modplay.xex: modply.xex modload.xex
 	#./xex-filter.pl -o modplay.xex -i 1,2,3,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,5,6,7,8 -w738=10241,130=0,0,0,0,0,0,0,0,0,0,0,0,0,0 modload.xex modply.xex
 	#./xex-filter.pl -o modplay.xex -i 1,2,3,9,7,8 -w738=10241,130=0,0,0,0,0,0,0,0,0,0,0,0,0,0 modload.xex modply.xex
 	#./xex-filter.pl -o modplay.xex -i 1,2,3,9,5,6,7,8 -w738=9217 modload.xex modply.xex
-	./xex-filter.pl -o modplay.xex -i 1,2,3,9,7,8 -w738=9217 modload.xex modply.xex
+	./xex-filter.pl -o modplay.xex -i 1,2,3,4,10,8,9 -w738=9217 modload.xex modply.xex
 	#cat modload.xex modply.xex > modplay.xex
 
 test2.xex: $(TEST2_C)

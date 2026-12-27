@@ -39,6 +39,28 @@ PokeyMAX registers used:
   $D014        GTIA PAL register (PAL/NTSC VBI-rate detection)
 ```
 
+### Loading through the SIO FIFO
+
+On a core with the copper, 64 KB of sample RAM and the SIO receive FIFO, the samples don't go through the
+6502. The copper (`copper/modload.cop`) receives each disk sector from the FIFO, verifies its checksum, and
+turns the sector before into PCM, averaged PCM or ADPCM in sample RAM at the same time. The 6502 sends the
+command frames, finds the next sector and shows the progress.
+
+- It reads the sectors itself, past the DOS, at the speed the drive asks for (SIO command `$3F`; divisor 0
+  is 127 kbps). It finds the file on SpartaDOS disks with 128 or 256-byte sectors, and through NOTE on
+  DOS 2 and MyDOS disks. It compares the first 256 pattern bytes with what the DOS reads before it goes on.
+- In every other case (another core, PCLink, a hard disk, 512-byte sectors, read errors), the CIO loader
+  loads the samples as before, and the reason is on the screen.
+- The first 2 KB of sample RAM are for the copper: its context area, the program and two sector buffers.
+  Samples start at `$0800`, and a MOD with more than 62 KB of samples gets ADPCM. `/S` loads without the
+  copper and leaves samples all 64 KB.
+- The patterns still load through CIO.
+- The speed set-up is in one place, `serial_on()` in `src/fifo_sio.c`.
+
+`make copper` assembles the copper program after a change. `make test-fifo` compares its sample data with
+the 6502 encoder's, on the core's copper model and VHDL (needs atari_xl_fpga beside this repo, and GHDL);
+`tests/fifo/test_loader.py` runs `modload.xex` on a simulated Atari with a disk drive.
+
 ### Channel Mapping
 
 | MOD Channel | PokeyMAX HW Channel | Audio Output |
@@ -176,6 +198,8 @@ Copy `modplay.xex` to your Atari (via SIO2PC, AtariMax, etc.) or include in an A
 X modplay.xex myfile.mod
 X modplay.xex /N myfile.mod       # speed-only legacy module authored for NTSC VBlank timing
 X modplay.xex /T myfile.mod       # use POKEY timer IRQ for BPM ticks instead of VBI
+X modplay.xex /S myfile.mod       # load samples with plain SIO, without FIFO and copper
+X modplay.xex /W myfile.mod       # wait for a key after loading, to read the loading time
 X modplay.xex /?                  # show option help
 
 ```
@@ -233,6 +257,7 @@ src/
   loader_main.c     Loader entry (`modload.xex`)
   player_main.c     Player entry (`modply.xex`)
   all_main.c        Monolithic entry (`modplay2.xex`)
+  fifo_sio.c        Sample loading through the SIO FIFO and the copper
   app_loader.c      Loader stage (hardware detect + MOD load + summaries)
   app_player_core.c Core embedding hooks (VBI/IRQ/main service, start/stop)
   app_player.c      Optional full interactive loop wrapper (status/keys/VBI install)

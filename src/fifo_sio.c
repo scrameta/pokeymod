@@ -1,0 +1,695 @@
+/*
+ * fifo_sio.c - sample loading through PokeyMAX's SIO receive FIFO and copper (see fifo_sio.h)
+ *
+ * Two sector buffers in sample RAM take turns. While the copper's thread 0 receives a sector into
+ * one, thread 1 converts the sector before from the other. The rule that keeps them apart: before a
+ * buffer is read or a new sector is ordered into it, wait_cv() waits for thread 1.
+ *
+ * This file is only in memory until the patterns are loaded: no code after that may call it. Its
+ * variables aren't cleared at the start.
+ */
+
+#include <stdint.h>
+#include <string.h>
+#include <6502.h>
+#include "pokeymax.h"
+#include "fifo_sio.h"
+
+#pragma code-name("HIGHCODE")
+#pragma rodata-name("HIGHRO")
+#pragma bss-name("HIGHBSS")
+
+#include "modload_cop.h"
+
+/* POKEY 1 */
+#define REG_AUDF3   0xD204u
+#define REG_AUDC3   0xD205u
+#define REG_AUDF4   0xD206u
+#define REG_AUDC4   0xD207u
+#define REG_SEROUT  0xD20Du
+#define REG_SKCTL   0xD20Fu
+/* the copper */
+#define REG_CCTRL   0xD295u
+#define REG_CADDRL  0xD296u
+#define REG_CADDRH  0xD297u
+#define REG_CSTART  0xD298u
+#define REG_CKILL   0xD299u
+#define REG_CSIG    0xD29Au
+#define REG_CBASE   0xD29Du
+#define REG_CPARAM  0xD29Eu
+#define CCTRL_RUN     0x01u
+#define CCTRL_STOPALL 0x02u
+#define CCTRL_LATCH   0x40u
+/* with the config window open */
+#define REG_SIOBORDER   0xD21Au
+#define REG_CAPABILITY2 0xD220u
+#define REG_SIOCTL      0xD222u
+#define CAP2_NEEDED     0x0Eu   /* copper, 64K sample RAM, SIO FIFO */
+#define SIOCTL_LEVEL    0x08u
+/* the Atari */
+#define PBCTL       0xD303u
+#define VCOUNT      0xD40Bu
+#define SSKCTL      0x0232u
+#define DCB         ((uint8_t *)0x0300)
+#define SDX_FLAG    0x0700u     /* 'S' on SpartaDOS */
+#define SDX_DEVICE  0x0761u
+#define SDX_PATH    ((const char *)0x07A0)
+
+#define SIG_OK      (1u << COP_SIG_RX_OK)
+#define SIG_BAD     (1u << COP_SIG_RX_BAD)
+#define SIG_ACK     (1u << COP_SIG_RX_ACK)
+#define SIG_CV      (1u << COP_SIG_CV)
+
+#define DIR_ENTRY   23u
+
+static uint8_t  is_open;
+static uint8_t  old_border, old_sioctl;
+static uint8_t  unit, divisor;
+static uint8_t  tries;
+static uint8_t  par[5];             /* a thread's parameters */
+
+/* the sector on its way */
+static uint8_t  rx_busy;
+static uint16_t rx_sector;
+static uint8_t  rx_buffer;
+
+/* the file */
+static uint8_t  spartados;          /* 1: sector maps, 0: links in the sectors */
+static uint8_t  dd;                 /* 256-byte sectors */
+static uint8_t  long_links;         /* MyDOS: 16-bit links without a file number */
+static uint8_t  file_number;        /* 0xFF: not known yet */
+static uint16_t next_sector;        /* the one after the last one ordered, 0 = no more */
+static uint8_t  cur;                /* the buffer with the bytes at the current position */
+static uint16_t offset, avail;      /* in that buffer */
+static uint32_t position;
+static uint16_t first_map;
+static uint16_t map_index;
+static uint8_t  map[256];
+static uint8_t  entry[DIR_ENTRY];
+static char     name[11];
+
+/* the conversion */
+static uint8_t  cv_busy, cv_shift, cv_adpcm;
+static uint16_t cv_entry, cv_dest, cv_in;
+
+static const uint16_t buffers[2] = { COP_BUFFER0, COP_BUFFER1 };
+
+/* ------------------------------------------------------------------ the copper */
+
+static void pause_frames(uint8_t n)
+{
+    uint8_t t;
+    while (n--) {
+        t = PEEK(RTCLOK);
+        while (PEEK(RTCLOK) == t) { }
+    }
+}
+
+/* Wait for one of the signals in mask, and clear those that came. 0: none in this many frames. */
+static uint8_t wait_signal(uint8_t mask, uint8_t frames)
+{
+    uint8_t s, now, t = PEEK(RTCLOK);
+    for (;;) {
+        s = PEEK(REG_CSIG) & mask;
+        if (s) {
+            POKE(REG_CSIG, s);
+            return s;
+        }
+        now = PEEK(RTCLOK);
+        if (now != t) {
+            t = now;
+            if (--frames == 0u) return 0;
+        }
+    }
+}
+
+/* Start a thread with n parameters from par[]. */
+static void start_thread(uint8_t thread, uint16_t address, uint8_t n)
+{
+    uint8_t i;
+    while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
+    POKE(REG_CADDRL, address & 0xFFu);
+    POKE(REG_CADDRH, address >> 8);
+    POKE(REG_CBASE, 0);
+    for (i = 0; i < n; i++) POKE(REG_CPARAM, par[i]);
+    POKE(REG_CSTART, thread);
+}
+
+/* Thread 1 converts [cv_dest...] from the current buffer. n = 256 is given as 0. */
+static void start_cv(uint16_t address, uint16_t n)
+{
+    uint16_t a;
+    a = buffers[cur] + offset;
+    par[0] = (uint8_t)a;
+    par[1] = (uint8_t)(a >> 8);
+    par[2] = (uint8_t)n;
+    a = cv_in >> cv_shift;
+    if (cv_adpcm) a >>= 1;
+    a += cv_dest;
+    par[3] = (uint8_t)a;
+    par[4] = (uint8_t)(a >> 8);
+    start_thread(1, address, 5);
+    cv_busy = 1;
+}
+
+static uint8_t wait_cv(void)
+{
+    if (!cv_busy) return 0;
+    cv_busy = 0;
+    return wait_signal(SIG_CV, 50) == 0u;
+}
+
+/* Copy from sample RAM. Only while thread 1 is stopped. */
+static void ram_read(uint16_t a, uint8_t *to, uint8_t n)
+{
+    do {
+        POKE(REG_RAMADDRL, a & 0xFFu);
+        POKE(REG_RAMADDRH, a >> 8);
+        *to++ = PEEK(REG_RAMDATA);
+        ++a;
+    } while (--n);
+}
+
+static uint8_t has_fifo(void)
+{
+    uint8_t ok;
+    POKE(REG_CFGUNLOCK, 0x3F);
+    /* RESTRICT bit 7 is 0 on a core with CAPABILITY2 */
+    ok = PEEK(REG_CFGID) == 1u && !(PEEK(REG_CFG_RESTRICT) & 0x80u)
+         && (PEEK(REG_CAPABILITY2) & CAP2_NEEDED) == CAP2_NEEDED;
+    if (ok) {
+        old_border = PEEK(REG_SIOBORDER) & 0x3Fu;
+        old_sioctl = PEEK(REG_SIOCTL);
+    }
+    POKE(REG_CFGUNLOCK, 0x00);
+    return ok;
+}
+
+static void copper_on(void)
+{
+    uint16_t i;
+    POKE(REG_CCTRL, CCTRL_STOPALL);
+    POKE(REG_RAMADDRL, COP_ORG & 0xFFu);
+    POKE(REG_RAMADDRH, COP_ORG >> 8);
+    for (i = 0; i < COP_SIZE; i++) POKE(REG_RAMDATAINC, cop_code[i]);
+    POKE(REG_CSIG, 0xFF);
+    POKE(REG_CCTRL, CCTRL_RUN);
+}
+
+/* ------------------------------------------------------------------ the serial port */
+
+/* All of the speed set-up is here and in serial_off(). A faster or externally clocked source needs
+ * other values here (SIOCTL and SIODIV for the FIFO's FAST mode), and the SKCTL values below. */
+#define SKCTL_SEND    0x23u
+#define SKCTL_RECEIVE 0x13u
+
+static void serial_on(void)
+{
+    POKE(REG_CFGUNLOCK, 0x3F);
+    POKE(REG_SIOCTL, SIOCTL_LEVEL);     /* the copper waits on LEVEL ($D20B) */
+    POKE(REG_AUDC3, 0);
+    POKE(REG_AUDC4, 0);
+    POKE(REG_AUDF3, divisor);
+    POKE(REG_AUDF4, 0);
+    POKE(REG_AUDCTL, 0x28);
+    POKE(REG_SKCTL, SKCTL_RECEIVE);
+    POKE(REG_CFGUNLOCK, 0x80u | 0x3Fu); /* close the window; FIFO on for every divisor up to 62 */
+}
+
+static void serial_off(void)
+{
+    POKE(REG_CFGUNLOCK, 0x3F);
+    POKE(REG_SIOCTL, old_sioctl);
+    POKE(REG_CFGUNLOCK, 0x00);          /* close the window and empty the FIFO */
+    POKE(REG_CFGUNLOCK, 0x80u | old_border);
+    POKE(REG_AUDCTL, 0);
+    POKE(REG_SKCTL, PEEK(SSKCTL));
+    POKE(REG_POKEY_IRQEN, PEEK(POKMSK));
+}
+
+/* wait n * 2 scanlines */
+static void lines(uint8_t n)
+{
+    uint8_t v;
+    while (n--) {
+        v = PEEK(VCOUNT);
+        while (PEEK(VCOUNT) == v) { }
+    }
+}
+
+/* Wait until an IRQST bit goes low, but not for ever. */
+static void wait_irqst(uint8_t bit)
+{
+    uint16_t n = 2000;
+    while ((PEEK(REG_IRQST) & bit) && --n) { }
+}
+
+static void send_command(uint8_t command, uint16_t aux)
+{
+    static uint8_t frame[5];
+    uint8_t i;
+    uint16_t sum = 0;
+
+    frame[0] = 0x30u + unit;
+    frame[1] = command;
+    frame[2] = (uint8_t)aux;
+    frame[3] = (uint8_t)(aux >> 8);
+    for (i = 0; i < 4u; i++) {
+        sum += frame[i];
+        if (sum > 255u) sum -= 255u;
+    }
+    frame[4] = (uint8_t)sum;
+
+    SEI();                              /* the serial IRQs are polled here */
+    POKE(PBCTL, 0x34);                  /* COMMAND */
+    lines(8);
+    POKE(REG_SKCTL, SKCTL_SEND);
+    for (i = 0; i < 5u; i++) {
+        POKE(REG_POKEY_IRQEN, 0x00);
+        POKE(REG_POKEY_IRQEN, 0x10);
+        POKE(REG_SEROUT, frame[i]);
+        wait_irqst(0x10);
+    }
+    wait_irqst(0x08);                   /* the last bit is out */
+    POKE(REG_SKCTL, SKCTL_RECEIVE);
+    lines(6);
+    POKE(PBCTL, 0x3C);
+    POKE(REG_POKEY_IRQEN, PEEK(POKMSK) & 0xC7u);
+    CLI();
+}
+
+/* A command to the drive through the OS, before the copper takes the port. Returns 1 if it worked. */
+static uint8_t os_command(uint8_t command, uint8_t n)
+{
+    DCB[0] = 0x31;
+    DCB[1] = unit;
+    DCB[2] = command;
+    DCB[3] = 0x40;
+    DCB[4] = (uint8_t)((uint16_t)map & 0xFFu);
+    DCB[5] = (uint8_t)((uint16_t)map >> 8);
+    DCB[6] = 3;
+    DCB[8] = n;
+    DCB[9] = 0;
+    DCB[10] = 0;
+    DCB[11] = 0;
+    __asm__("jsr $E459");
+    return DCB[3] == 1u;
+}
+
+/* ------------------------------------------------------------------ sectors */
+
+static uint8_t is_long(uint16_t sector)
+{
+    return dd && sector > 3u;
+}
+
+static void order(void)
+{
+    uint16_t a = buffers[rx_buffer];
+    POKE(REG_CFGUNLOCK, 0x00);          /* empty the FIFO */
+    POKE(REG_CSIG, SIG_OK | SIG_BAD | SIG_ACK);
+    par[0] = (uint8_t)a;
+    par[1] = (uint8_t)(a >> 8);
+    par[2] = is_long(rx_sector) ? 16u : 8u;
+    par[3] = is_long(rx_sector) ? 0u : 128u;
+    start_thread(0, COP_RX_SECTOR, 4);
+    send_command(0x52, rx_sector);
+}
+
+/* Order a sector into a buffer. Thread 1 must be done with it. */
+static void rx_start(uint16_t sector, uint8_t buffer)
+{
+    rx_sector = sector;
+    rx_buffer = buffer;
+    rx_busy = 1;
+    order();
+}
+
+static uint8_t rx_finish(void)
+{
+    uint8_t n;
+    rx_busy = 0;
+    for (n = tries; ; ) {
+        if (wait_signal(SIG_ACK | SIG_BAD, 8) & SIG_ACK) {
+            if (wait_signal(SIG_OK | SIG_BAD, 250) & SIG_OK) return 0;
+        }
+        while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
+        POKE(REG_CKILL, 1);
+        if (--n == 0u) return 1;
+        pause_frames(10);               /* let the rest of a bad answer pass */
+        order();
+    }
+}
+
+/* Forget a sector that is on its way. */
+static void rx_drop(void)
+{
+    uint8_t t = tries;
+    if (!rx_busy) return;
+    tries = 1;
+    rx_finish();
+    tries = t;
+}
+
+/* ------------------------------------------------------------------ the file's sectors */
+
+static uint8_t load_map(uint16_t sector)
+{
+    if (sector == 0u) return 1;
+    rx_start(sector, cur ^ 1u);
+    if (rx_finish() || wait_cv()) return 1;
+    ram_read(buffers[rx_buffer], map, dd ? 0u : 128u);
+    map_index = 4;
+    return 0;
+}
+
+/* next_sector = the next one of the sector map */
+static uint8_t map_next(void)
+{
+    uint16_t m;
+    next_sector = 0;
+    if (map_index >= (dd ? 256u : 128u)) {
+        m = map[0] | ((uint16_t)map[1] << 8);
+        if (m == 0u) return 0;
+        if (load_map(m)) return 1;
+    }
+    next_sector = map[map_index] | ((uint16_t)map[map_index + 1u] << 8);
+    map_index += 2;
+    return 0;
+}
+
+/* The next sector becomes the current one, and the one after it is ordered. */
+static uint8_t advance(void)
+{
+    uint8_t link[3];
+
+    if (!rx_busy) {
+        if (next_sector == 0u || wait_cv()) return 1;
+        rx_start(next_sector, cur ^ 1u);
+    }
+    if (rx_finish() || wait_cv()) return 1;
+    cur = rx_buffer;
+    offset = 0;
+    avail = is_long(rx_sector) ? 256u : 128u;
+
+    if (spartados) {
+        if (map_next()) return 1;
+    } else {
+        avail -= 3u;
+        ram_read(buffers[cur] + avail, link, 3);
+        if (long_links) {
+            next_sector = ((uint16_t)link[0] << 8) | link[1];
+        } else {
+            next_sector = ((uint16_t)(link[0] & 3u) << 8) | link[1];
+            link[0] >>= 2;
+            if (file_number == 0xFFu) file_number = link[0];
+            if (link[0] != file_number) return 1;   /* this isn't our file any more */
+        }
+        if (!dd) link[2] &= 0x7Fu;
+        if (link[2] > (uint8_t)avail) return 1;
+        avail = link[2];
+    }
+    if (next_sector) rx_start(next_sector, cur ^ 1u);
+    return 0;
+}
+
+static uint8_t open_map(uint16_t sector)
+{
+    rx_drop();
+    first_map = sector;
+    position = 0;
+    avail = 0;
+    return load_map(sector) || map_next();
+}
+
+static uint8_t seek_map(uint32_t to)
+{
+    uint16_t index = (uint16_t)(to >> (dd ? 8 : 7));
+    uint8_t  per_map = dd ? 126u : 62u;
+
+    if (open_map(first_map)) return 1;
+    while (index >= per_map) {
+        if (load_map(map[0] | ((uint16_t)map[1] << 8))) return 1;
+        index -= per_map;
+    }
+    map_index = 4u + index * 2u;
+    if (map_next() || advance()) return 1;
+    offset = (uint8_t)to & (dd ? 0xFFu : 0x7Fu);
+    avail -= offset;
+    position = to;
+    return 0;
+}
+
+/* n bytes (up to 256: 0) into the Atari's memory */
+static uint8_t read_bytes(uint8_t *to, uint8_t n)
+{
+    uint16_t k, left = n ? n : 256u;
+    while (left) {
+        while (avail == 0u) if (advance()) return 1;
+        k = left < avail ? left : avail;
+        if (wait_cv()) return 1;
+        ram_read(buffers[cur] + offset, to, (uint8_t)k);
+        to += k;
+        left -= k;
+        offset += k;
+        avail -= k;
+        position += k;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ finding the file */
+
+static uint8_t is_separator(char c)
+{
+    return c == '>' || c == '\\' || c == '/';
+}
+
+/* The next part of a path as 11 characters in name[]. Returns what is behind it, or 0. */
+static const char *next_name(const char *p)
+{
+    uint8_t i = 0;
+    char c;
+    memset(name, ' ', 11);
+    if (is_separator(*p)) ++p;
+    for (;; ++p) {
+        c = *p;
+        if (c == '\0' || is_separator(c)) break;
+        if (c == '.') {
+            if (i == 0u || i > 8u) return 0;
+            i = 8;
+            continue;
+        }
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (i >= 11u || c == '*' || c == '?' || c == '<') return 0;
+        name[i++] = c;
+    }
+    return i ? p : 0;
+}
+
+/* Follow a path from the directory whose sector map is at dir, and open the file. */
+static uint8_t open_path(uint16_t dir, const char *path)
+{
+    uint32_t size, at;
+    uint8_t  want;
+
+    while (is_separator(*path) || *path) {
+        path = next_name(path);
+        if (!path) return 1;
+        want = *path ? 0x28u : 0x08u;               /* a directory unless it's the last one */
+        if (open_map(dir) || read_bytes(entry, DIR_ENTRY)) return 1;
+        size = entry[3] | ((uint16_t)entry[4] << 8) | ((uint32_t)entry[5] << 16);
+        for (at = DIR_ENTRY; ; at += DIR_ENTRY) {
+            if (at >= size || read_bytes(entry, DIR_ENTRY) || entry[0] == 0u) return 1;
+            if ((entry[0] & 0x38u) == want && memcmp(entry + 6, name, 11) == 0) break;
+        }
+        dir = entry[1] | ((uint16_t)entry[2] << 8);
+    }
+    return open_map(dir);
+}
+
+static uint8_t same_bytes(const uint8_t *check, uint16_t len)
+{
+    uint8_t b;
+    while (len--) {
+        if (read_bytes(&b, 1) || b != *check++) return 0;
+    }
+    return 1;
+}
+
+/* Open the file. The sector numbers come from the disk itself, so the bytes are compared with
+ * what the DOS reads before anything is loaded. */
+static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t *check, uint16_t len)
+{
+    uint16_t root;
+
+    if (spartados) {
+        root = map[9] | ((uint16_t)map[10] << 8);
+        if (PEEK(SDX_FLAG) == 'S' && (PEEK(SDX_DEVICE) & 0x0Fu) == unit
+            && !is_separator(*path) && *SDX_PATH) {
+            /* relative to the current directory */
+            static char full[128];
+            if (strlen(SDX_PATH) + strlen(path) < sizeof(full) - 1u) {
+                strcpy(full, SDX_PATH);
+                strcat(full, ">");
+                strcat(full, path);
+                if (open_path(root, full) == 0u && seek_map(bm->byte_pos) == 0u && same_bytes(check, len)) return 0;
+            }
+        }
+        return open_path(root, path) || seek_map(bm->byte_pos) || !same_bytes(check, len);
+    }
+
+    /* DOS 2 and MyDOS: NOTE gave the sector and the byte in it */
+    file_number = 0xFF;
+    next_sector = bm->aux3 | ((uint16_t)bm->aux4 << 8);
+    if (advance() || bm->aux5 > avail) return 1;
+    offset = bm->aux5;
+    avail -= offset;
+    position = bm->byte_pos;
+    return !same_bytes(check, len);
+}
+
+const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t *check, uint16_t len)
+{
+    is_open = 0;
+    if (!has_fifo()) return "core without FIFO or copper";
+
+    if ((filename[0] | 0x20) != 'd') return "not a D: file";
+    unit = 1;
+    ++filename;
+    if (*filename >= '1' && *filename <= '9') {
+        unit = *filename++ - '0';
+    } else if (*filename == ':' && PEEK(SDX_FLAG) == 'S') {
+        unit = PEEK(SDX_DEVICE) & 0x0Fu;
+    }
+    if (*filename++ != ':') return "not a D: file";
+
+    /* the drive's speed, and its sector size (SpartaDOS disks have that on the disk too) */
+    if (!os_command(0x53, 4)) return "not an SIO drive";
+    dd = (map[0] & 0x20u) != 0u;
+    divisor = 0x28;
+    if (os_command(0x3F, 1) && map[0] < 0x28u) divisor = map[0];
+
+    is_open = 1;
+    tries = 4;
+    rx_busy = 0;
+    cv_busy = 0;
+    cur = 0;
+    avail = 0;
+    spartados = 0;
+    copper_on();
+    serial_on();
+
+    rx_start(1, 1);
+    if (rx_finish()) goto no_answer;
+    ram_read(buffers[1], map, 128);
+    if (map[7] == 0x80u) {
+        spartados = 1;
+        if (map[31] != 0x80u && map[31] != 0x00u) {
+            fifo_close();
+            return "sector size";
+        }
+        dd = map[31] == 0u;
+    } else {
+        rx_start(360, 1);
+        if (rx_finish()) goto no_answer;
+        ram_read(buffers[1], map, 128);
+        long_links = map[0] != 2u;
+    }
+
+    if (find_file(filename, bm, check, len)) {
+        fifo_close();
+        return "file not found on the disk";
+    }
+    tries = 10;
+    return 0;
+
+no_answer:
+    fifo_close();
+    return "no answer from the drive";
+}
+
+/* ------------------------------------------------------------------ loading */
+
+uint16_t fifo_ram_base(void)
+{
+    return COP_SAMPLES;
+}
+
+uint8_t fifo_divisor(void)
+{
+    return divisor;
+}
+
+uint8_t fifo_skip(uint32_t n)
+{
+    uint16_t k;
+    if (n == 0u) return 0;
+    if (spartados && n >= 1024u) return wait_cv() || seek_map(position + n);
+    while (n) {
+        while (avail == 0u) if (advance()) return 1;
+        k = n < (uint32_t)avail ? (uint16_t)n : avail;
+        n -= k;
+        offset += k;
+        avail -= k;
+        position += k;
+    }
+    return 0;
+}
+
+uint8_t fifo_begin(uint16_t dest, uint8_t ds_shift, uint8_t adpcm)
+{
+    if (wait_cv()) return 1;
+    cv_dest = dest;
+    cv_in = 0;
+    cv_shift = ds_shift;
+    cv_adpcm = adpcm;
+    cv_entry = adpcm ? COP_CV_ADPCM : ds_shift ? COP_CV_PCM : COP_CV_COPY;
+    par[0] = 1u << ds_shift;
+    start_thread(1, COP_CV_INIT, 1);
+    cv_busy = 1;
+    return 0;
+}
+
+uint8_t fifo_convert(uint16_t n)
+{
+    uint16_t k;
+    while (n) {
+        while (avail == 0u) if (advance()) return 1;
+        k = n < avail ? n : avail;
+        if (wait_cv()) return 1;
+        start_cv(cv_entry, k);
+        cv_in += k;
+        n -= k;
+        offset += k;
+        avail -= k;
+        position += k;
+    }
+    return 0;
+}
+
+uint8_t fifo_end(void)
+{
+    if (wait_cv()) return 1;
+    if (cv_adpcm) {
+        start_cv(COP_CV_FLUSH, 0);
+        return wait_cv();
+    }
+    return 0;
+}
+
+uint16_t fifo_written(void)
+{
+    uint16_t n = cv_in >> cv_shift;
+    return cv_adpcm ? (n >> 1) + (n & 1u) : n;
+}
+
+void fifo_close(void)
+{
+    if (!is_open) return;
+    is_open = 0;
+    wait_cv();
+    rx_drop();
+    POKE(REG_CCTRL, CCTRL_STOPALL);
+    serial_off();
+}

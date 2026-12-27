@@ -12,6 +12,7 @@
 #include "pokeymax_hw.h"
 #include "adpcm.h"
 #include "cio_file.h"
+#include "fifo_sio.h"
 
 // TODO remove all printf
 
@@ -20,6 +21,10 @@
 static uint8_t mod_file_open = 0;
 static uint8_t default_legacy_bpm = DEFAULT_BPM;
 static uint8_t default_timing_mode = MOD_TIMING_VBI;
+static uint8_t fifo_allowed = 1;
+
+/* load_file() results besides 0 and 1 (error) */
+#define LOAD_FIFO_FAILED 2u
 
 #pragma bss-name(push, "LOWBSS")
 static uint8_t sector_buf[SECTOR_SIZE];
@@ -57,11 +62,42 @@ void mod_set_timer_timing(uint8_t enabled)
 }
 
 
+void mod_set_fifo_loading(uint8_t enabled)
+{
+    fifo_allowed = enabled;
+}
+
+static uint32_t frames(void)
+{
+    uint8_t hi, mid, lo;
+    do {                                /* until the VBI wasn't in between */
+        hi  = PEEK(RTCLOK - 2u);
+        mid = PEEK(RTCLOK - 1u);
+        lo  = PEEK(RTCLOK);
+    } while (lo != PEEK(RTCLOK));
+    return ((uint32_t)hi << 16) | ((uint16_t)mid << 8) | lo;
+}
+
 /* -------------------------------------------------------
  * mod_load()
  * ------------------------------------------------------- */
+static uint8_t load_file(const char *filename, uint8_t try_fifo);
+
 uint8_t mod_load(const char *filename)
 {
+    uint8_t result = load_file(filename, fifo_allowed);
+    if (result == LOAD_FIFO_FAILED) {
+        printf("\nSIO FIFO: read error, starting again\n");
+        result = load_file(filename, 0);
+    }
+    return result;
+}
+
+static uint8_t load_file(const char *filename, uint8_t try_fifo)
+{
+    uint8_t  fifo = 0;          /* the copper loads the samples (fifo_sio.h) */
+    uint32_t ram_size;          /* PokeyMAX RAM for samples */
+    uint32_t start_frame;
     uint8_t  i;
     uint8_t  hdr_buf[30];
     uint8_t  title[20];
@@ -130,6 +166,22 @@ uint8_t mod_load(const char *filename)
     cio_note(&mod.pattern_bookmark);  // save position for pattern loader
     mod.pattern_data_size = (uint32_t)mod.num_patterns * (uint32_t)PAT_BYTES;
 
+    start_frame = frames();
+    ram_size = POKEYMAX_RAM_SIZE;
+    if (try_fifo) {
+        const char *why;
+        if (cio_read(sector_buf, 256) != 256) return 1;
+        why = fifo_open(mod.filename, &mod.pattern_bookmark, sector_buf, 256);
+        if (why) {
+            printf("No SIO FIFO: %s\n", why);
+        } else {
+            fifo = 1;
+            /* the copper's program and buffers have the first 2K */
+            ram_size -= fifo_ram_base();
+            printf("SIO FIFO, POKEY divisor %u\n", (unsigned)fifo_divisor());
+        }
+    }
+
     /* ------------------------------------------------------------------
      * PASS 1: Plan compression and downsampling from header data only.
      *
@@ -190,7 +242,7 @@ uint8_t mod_load(const char *filename)
          * them).  That actually makes us smaller than the PCM-loop case,
          * which currently stores the full sample length.
          */
-        if (needed > (uint32_t)POKEYMAX_RAM_SIZE) {
+        if (needed > ram_size) {
             for (j = 1u; j <= MOD_MAX_SAMPLES; j++) {
                 SampleInfo *si = &mod.samples[j];
                 if (si->length == 0u) continue;
@@ -232,7 +284,7 @@ uint8_t mod_load(const char *filename)
          *   ADPCM non-looped: (length / ds_factor + 1) / 2
          *   ADPCM looped    : (loop_start/ds + 1)/2 + (loop_len/ds + 1)/2
          *   PCM             :  length / ds_factor */
-        if (needed > (uint32_t)POKEYMAX_RAM_SIZE) {
+        if (needed > ram_size) {
             uint8_t  cand[MOD_MAX_SAMPLES];
             uint8_t  ncand = 0u;
             uint8_t  c, k, pass;
@@ -262,8 +314,8 @@ uint8_t mod_load(const char *filename)
             }
 
             /* Three sweep passes: DS×2, DS×4, DS×8 */
-            for (pass = 1u; pass <= 3u && needed > (uint32_t)POKEYMAX_RAM_SIZE; pass++) {
-                for (c = 0u; c < ncand && needed > (uint32_t)POKEYMAX_RAM_SIZE; c++) {
+            for (pass = 1u; pass <= 3u && needed > ram_size; pass++) {
+                for (c = 0u; c < ncand && needed > ram_size; c++) {
                     SampleInfo *sc = &mod.samples[cand[c]];
                     uint8_t target_factor = (uint8_t)(pass == 1u ? 2u : pass == 2u ? 4u : 8u);
                     uint8_t ds_shift = SI_DS_SHIFT(sc);
@@ -299,9 +351,9 @@ uint8_t mod_load(const char *filename)
                 }
             }
 
-            if (needed > (uint32_t)POKEYMAX_RAM_SIZE) {
-                printf("Warn: samples need %lu, RAM %u\n",
-                       (unsigned long)needed, (unsigned)POKEYMAX_RAM_SIZE);
+            if (needed > ram_size) {
+                printf("Warn: samples need %lu, RAM %lu\n",
+                       (unsigned long)needed, (unsigned long)ram_size);
             }
         }
     }
@@ -352,19 +404,24 @@ uint8_t mod_load(const char *filename)
                (unsigned long)pbytes);
         {
             uint32_t total = abytes + pbytes;
-            if (total > (uint32_t)POKEYMAX_RAM_SIZE)
+            if (total > ram_size)
                 printf("OVER by %lub!\n",
-                       (unsigned long)(total-(uint32_t)POKEYMAX_RAM_SIZE));
+                       (unsigned long)(total-ram_size));
             printf("Total:%lub / %lub\n",
-                   (unsigned long)total,(unsigned long)POKEYMAX_RAM_SIZE);
+                   (unsigned long)total,(unsigned long)ram_size);
         }
     }
 
     sample_data_offset = mod.pattern_data_offset
                        + mod.pattern_data_size;
-    cio_seek(mod.filename, sample_data_offset, SEEK_SET, &mod.pattern_bookmark);
-
     pokeymax_init();
+    if (fifo) {
+        pokeymax_ram_ptr = fifo_ram_base();
+        /* fifo_open() has read 256 bytes from the start of the patterns */
+        if (fifo_skip(mod.pattern_data_size - 256u)) goto fifo_failed;
+    } else {
+        cio_seek(mod.filename, sample_data_offset, SEEK_SET, &mod.pattern_bookmark);
+    }
     loaded_samples      = 0;
     loaded_source_bytes = 0;
     loaded_stored_bytes = 0;
@@ -425,7 +482,11 @@ uint8_t mod_load(const char *filename)
                                           1u);
             }
             had_status_output = 1;
-            cio_seek(mod.filename, (uint32_t)si->length, SEEK_CUR, NULL);
+            if (fifo) {
+                if (fifo_skip(si->length)) goto fifo_failed;
+            } else {
+                cio_seek(mod.filename, (uint32_t)si->length, SEEK_CUR, NULL);
+            }
             si->length = 0;
             continue;
         }
@@ -491,13 +552,18 @@ uint8_t mod_load(const char *filename)
                     adpcm_state.predictor  = 0;
                     adpcm_state.step_index = 0;
                 }
+                if (fifo && fifo_begin(ram_addr + written, ds_shift, SI_IS_ADPCM(si))) goto fifo_failed;
 
                 while (blob_src_remaining > 0u) {
                     chunk = (blob_src_remaining > (uint32_t)SECTOR_SIZE)
                           ? (uint16_t)SECTOR_SIZE
                           : (uint16_t)blob_src_remaining;
-                    if (cio_read(sector_buf, chunk) != chunk) return 1;
-                    if (SI_IS_ADPCM(si)) {
+                    if (fifo) {
+                        /* the copper does all of the below, while the next sector arrives */
+                        if (fifo_convert(chunk)) goto fifo_failed;
+                    } else if (cio_read(sector_buf, chunk) != chunk) {
+                        return 1;
+                    } else if (SI_IS_ADPCM(si)) {
                         /* Downsample then ADPCM-encode this chunk.
                          * adpcm_out (128B) holds the decimated PCM
                          * intermediate; enc_buf (128B) holds the encoded
@@ -545,17 +611,25 @@ uint8_t mod_load(const char *filename)
                     blob_src_remaining -= chunk;
                     sample_src_loaded  += chunk;
 
-                    if (s_progress_plugin && s_progress_plugin->update) {
+                    /* An update takes the 6502 longer than a sector takes to arrive, so the
+                     * FIFO loader only shows every 8K and the end of each sample. */
+                    if (s_progress_plugin && s_progress_plugin->update
+                        && (!fifo || blob_src_remaining == 0u || ((uint16_t)sample_src_loaded & 0x1FFFu) == 0u)) {
                         s_progress_plugin->update(s_progress_plugin->ctx,
                                                   si,
                                                   (uint16_t)(loaded_samples + 1u),
                                                   total_samples_to_load,
                                                   (uint32_t)(loaded_source_bytes + sample_src_loaded),
                                                   total_sample_bytes,
-                                                  (uint32_t)(loaded_stored_bytes + written),
+                                                  (uint32_t)(loaded_stored_bytes + written
+                                                             + (fifo ? fifo_written() : 0u)),
                                                   0u);
                     }
                     had_status_output = 1;
+                }
+                if (fifo) {
+                    if (fifo_end()) goto fifo_failed;
+                    written += fifo_written();
                 }
             }
 
@@ -563,7 +637,11 @@ uint8_t mod_load(const char *filename)
              * the two-blob case (Protracker stores them but they are never
              * played -- the loop wraps before reaching them).            */
             if (trailing_src > 0u) {
-                cio_seek(mod.filename, trailing_src, SEEK_CUR, NULL);
+                if (fifo) {
+                    if (fifo_skip(trailing_src)) goto fifo_failed;
+                } else {
+                    cio_seek(mod.filename, trailing_src, SEEK_CUR, NULL);
+                }
             }
         }
 
@@ -583,7 +661,14 @@ uint8_t mod_load(const char *filename)
         }
     }
 
+    if (fifo) fifo_close();
     mod_file_close();
+
+    {
+        uint8_t  hz = (PEEK(REG_PAL) & 0x0Eu) ? 60u : 50u;
+        uint16_t t = (uint16_t)((frames() - start_frame) * 10u / hz);
+        printf("Samples loaded in %u.%u s\n", (unsigned)(t / 10u), (unsigned)(t % 10u));
+    }
 
     mod.order_pos     = 0;
     mod.row           = 0;
@@ -599,4 +684,9 @@ uint8_t mod_load(const char *filename)
     mod.pattern_delay = 0;
 
     return 0;
+
+fifo_failed:
+    fifo_close();
+    mod_file_close();
+    return LOAD_FIFO_FAILED;
 }

@@ -9,6 +9,12 @@
 #include "mod_format.h"
 #include "pokeymax_hw.h"
 
+#ifdef __CC65__
+/* only needed before the patterns are loaded: see cfg/load.cfg */
+#pragma code-name("HIGHCODE")
+#pragma rodata-name("HIGHRO")
+#endif
+
 typedef struct {
 #if defined(__CC65__)
     uint8_t  base_row;

@@ -23,6 +23,10 @@ void mod_set_legacy_tempo_pal(uint8_t pal);
 /* Select player tick source before mod_load(). 0=deferred VBI, non-zero=POKEY timer. */
 void mod_set_timer_timing(uint8_t enabled);
 
+/* Load samples through the SIO FIFO and the copper where possible (the default), or always
+ * through CIO (0). Call before mod_load(). */
+void mod_set_fifo_loading(uint8_t enabled);
+
 /*
  * mod_file_close()
  * Close the MOD file (call after playback ends).
