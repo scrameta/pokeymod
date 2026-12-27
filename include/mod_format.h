@@ -112,6 +112,7 @@ extern const uint16_t amiga_periods[NUM_PERIODS];
 #define FX_SLIDE_DOWN       0x2
 #define FX_TONE_PORTAMENTO  0x3
 #define FX_VIBRATO          0x4
+#define FX_POSITION_JUMP    0xB
 #define FX_SET_VOLUME       0xC
 #define FX_PATTERN_BREAK    0xD
 #define FX_EXTENDED         0xE

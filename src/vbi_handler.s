@@ -45,11 +45,11 @@ BUSY_COLOR_VBI = $38    ; red green pulse while VBI music tick runs
 BUSY_COLOR_IRQ = $68    ; blue pulse while sample IRQ loop handler runs
 BUSY_COLOR_TIM = $48    ; purple pulse while timer music tick runs
 
-; cc65 zero page on Atari target starts at $82.
-; It uses 26 bytes ($1A): c_sp, sreg, regsave, ptr1-4, tmp1-4, regbank
-; i.e. $82..$9B. Save/restore all of these when calling C from ISR.
-ZP_SAVE_START = $82
-ZP_SAVE_LEN   = 26     ; save $82..$9B
+; cc65's zero page is 26 bytes ($1A): c_sp, sreg, regsave, ptr1-4, tmp1-4, regbank.
+; It comes after the program's own zero page variables, so its start isn't always $82.
+; Save/restore all of these when calling C from ISR.
+ZP_SAVE_START = c_sp
+ZP_SAVE_LEN   = 26
 
 ;--------------------------------------------------------------
 ; Saved vectors

@@ -25,6 +25,7 @@ static uint8_t mod_file_open = 0;
 static uint8_t default_legacy_bpm = DEFAULT_BPM;
 static uint8_t default_timing_mode = MOD_TIMING_VBI;
 static uint8_t fifo_allowed = 1;
+static uint8_t copper_player = 1;
 
 /* load_file() results besides 0 and 1 (error) */
 #define LOAD_FIFO_FAILED 2u
@@ -66,6 +67,11 @@ void mod_set_timer_timing(uint8_t enabled)
 void mod_set_fifo_loading(uint8_t enabled)
 {
     fifo_allowed = enabled;
+}
+
+void mod_set_copper_player(uint8_t enabled)
+{
+    copper_player = enabled;
 }
 
 static uint32_t frames(void)
@@ -185,10 +191,15 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
             if (fifo_in_folder) goto fifo_failed;
         } else {
             fifo = 1;
-            /* the copper's program and buffers have the first 2K */
-            ram_size -= fifo_ram_base();
             printf("SIO FIFO, POKEY divisor %u\n", (unsigned)fifo_divisor());
         }
+    }
+
+    if (default_timing_mode != MOD_TIMING_VBI || !fifo_allowed || !copper_can_play()) copper_player = 0;
+    /* the copper's program and buffers have the first 2K, to load or to play */
+    if (fifo || copper_player) {
+        pokeymax_ram_ptr = fifo_ram_base();
+        ram_size -= pokeymax_ram_ptr;
     }
 
     /* ------------------------------------------------------------------
@@ -424,7 +435,6 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     sample_data_offset = mod.pattern_data_offset
                        + mod.pattern_data_size;
     if (fifo) {
-        pokeymax_ram_ptr = fifo_ram_base();
         /* fifo_open() has read 256 bytes from the start of the patterns */
         if (fifo_in_folder) {
             /* the DOS may lose its place in the file, so its patterns are checked with this sum */
@@ -694,7 +704,7 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     mod.speed         = DEFAULT_SPEED;
     mod.bpm           = default_legacy_bpm;
     mod.vbi_hz        = PAL_VBI_HZ;
-    mod.timing_mode   = default_timing_mode;
+    mod.timing_mode   = copper_player ? MOD_TIMING_COPPER : default_timing_mode;
     mod.loop_song     = 1;
     mod.playing       = 0;
     mod.pattern_break = 0;

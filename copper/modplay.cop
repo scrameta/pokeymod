@@ -1,0 +1,563 @@
+; modplay.cop - the MOD player's four channels on PokeyMAX's copper
+;
+; One thread plays one channel. A copper tick is a MOD tick, so the tempo is the copper's tick period. The
+; 6502 only hands over the rows: 16 bytes, just as they are in the file, and the row's speed. There are two row
+; buffers. When channel 1 begins the row in one of them it signals, and the 6502 has the time of a whole row to
+; fill the other one (src/cop_row.s). Everything else happens here: notes, finetune, loops, all effects on pitch
+; and volume. The 6502 looks after the song's position and the tempo (effects B, D, E6, EE and F).
+;
+; Samples: the channels' DMA is always on. The sample engine starts again with what is in the address and length
+; registers when a sample ends, so a loop needs no more than its address there. A sample without a loop goes on
+; to two bytes of silence. So there are no sample interrupts, and nobody has to remember the other channels'
+; DMA bits.
+;
+; It needs SPLIT and MUL, which the copper has from spec v0.13 on.
+;
+; Threads 0-3 start at "play" with base $80, and these registers (the 6502 writes them into the context area):
+; ROWP = 0, 4, 8, 12; the period and the target 428; the rest 0.
+
+PLO     = R0                    ; the note's period, as on the Amiga (slides change it, vibrato and arpeggio don't)
+PHI     = R1
+TLO     = R2                    ; where the tone portamento goes
+THI     = R3
+VOL     = R4                    ; 0-64
+SMP     = R5                    ; the sample, 1-31
+PSPEED  = R6                    ; the tone portamento's speed
+VPOS    = R7                    ; the vibrato's place, 0-63, + 64 while the channel is set to ADPCM
+VSPEED  = R8
+VDEPTH  = R9
+ROWP    = R10                   ; the channel's 4 bytes in the row buffers: rows + ROWP
+COUNT   = R11                   ; the tick in the row
+S0      = R12                   ; free for every routine
+S1      = R13
+S2      = R14                   ; also the pointer for STORE
+S3      = R15
+
+CHANSEL = $08                   ; offsets from $D280
+ADDRL   = $09
+ADDRH   = $0A
+LENL    = $0B
+LENH    = $0C
+PERL    = $0D
+PERH    = $0E
+VOLUME  = $0F
+DMA     = $10
+SAMCFG  = $13
+
+FRAME   = 18                    ; a row buffer: 16 bytes, the speed, and 1 if it is the last row again (EEx)
+
+; The 6502 fills these tables, 32 bytes each, before it starts the threads. Sample 0 is silence.
+; The first two are in the context areas of threads 4 to 7. The copper leaves those alone, as nobody starts these
+; threads.
+s_start = $0100                 ; address low, high, length - 1 low, high
+s_loop  = $0180                 ; the same for the loop
+s_vol   = $0780                 ; 0-64
+s_fine  = $07A0                 ; finetune: 0 none, 128-255: period * n / 256, 1-127: period + period * n / 256
+s_shift = $07C0                 ; how often the loader has halved the sample rate
+s_mode  = $07E0                 ; 0 PCM, 64 ADPCM. The samples start at $0800
+
+        .org $0200
+rows:   .res 2 * FRAME
+
+; ---------------------------------------------------------------------------------------------- a tick
+play:   JNZ  later, COUNT
+        JNZ  @not0, ROWP        ; channel 1 tells the 6502 which buffer is in use now
+        SIGNAL 0
+@not0:  SUB  #FRAME
+        JNZ  @not1
+        SIGNAL 1
+@not1:  CALL frame
+        LDT  rows + 17
+        JNZ  later              ; EEx: the same row again, without its notes
+
+        ; the sample's number: bits 7-4 of byte 0, and of byte 2
+        CALL effect
+        LDA  S0
+        STA  S2
+        LDT  rows, ROWP
+        CALL nibbles
+        JZ   @low, S0           ; ACC = 0
+        LDA  #16
+@low:   ADD  S2
+        JZ   @same
+        STA  SMP
+        LDT  s_vol
+        STA  VOL
+
+@same:  CALL note
+        JZ   fx0
+        CALL swap               ; the old period is the target for now
+        LDT  rows + 1, ROWP
+        STA  PLO
+        LDA  S1
+        STA  PHI
+        CALL finetune
+        CALL effect
+        SUB  #3
+        JZ   @porta
+        SUB  #2
+        JZ   @porta
+        LDA  PLO
+        STA  TLO
+        LDA  PHI
+        STA  THI
+        LDA  S1
+        SUB  #$E
+        JNZ  @now
+        LDT  rows + 3, ROWP     ; EDx plays the note later
+        SUB  #$D0
+        JC   @now
+        SUB  #$10
+        JC   fx0
+@now:   CALL trigger
+        JUMP fx0
+@porta: CALL swap               ; the new period is the target
+
+; Effects at the start of a row
+fx0:    CALL effect
+        SUB  #3
+        JNZ  @not3
+        LDT  rows + 3, ROWP     ; 3xx: 0 keeps the speed
+        JZ   out
+        STA  PSPEED
+        JUMP out
+@not3:  SUB  #1
+        JNZ  @not4
+        CALL param              ; 4xy: 0 keeps the speed or the depth
+        JZ   @speed
+        STA  VDEPTH
+@speed: JZ   out, S0
+        STA  VSPEED
+        JUMP out
+@not4:  SUB  #8
+        JNZ  @notC
+        STA  VOL                ; Cxx: 0 + xx, at most 64
+        LDT  rows + 3, ROWP
+        CALL louder
+        JUMP out
+@notC:  SUB  #2
+        JNZ  out
+        CALL param              ; Exy
+        LDA  S0
+        SUB  #1
+        JNZ  @notE1
+        LDA  S1
+        CALL lower
+        JUMP out
+@notE1: SUB  #1
+        JNZ  @notE2
+        LDA  S1
+        CALL higher
+        JUMP out
+@notE2: SUB  #8
+        JNZ  @notEA
+        LDA  S1
+        CALL louder
+        JUMP out
+@notEA: SUB  #1
+        JNZ  extend
+        LDA  S1
+        CALL softer
+        JUMP out
+
+; Effects in the ticks after the first
+later:  CALL effect
+        JZ   arpeggio
+        SUB  #1
+        JZ   slide_up
+        SUB  #1
+        JZ   slide_down
+        SUB  #1
+        JZ   @porta
+        SUB  #1
+        JZ   vibrato
+        SUB  #1
+        JZ   @porta_volume
+        SUB  #1
+        JZ   @vibrato_volume
+        SUB  #4
+        JZ   @volume
+        SUB  #4
+        JNZ  out
+        CALL param
+        JUMP extend
+@porta: CALL portamento
+        JUMP out
+@porta_volume:
+        CALL portamento
+@volume:
+        CALL slide_volume
+        JUMP out
+@vibrato_volume:
+        CALL slide_volume
+        JUMP vibrato
+
+; E9x, ECx, EDx in all ticks. S0 = 9, C or D, S1 = x
+extend: LDA  S0
+        SUB  #9
+        JZ   @again
+        SUB  #3
+        JZ   @cut
+        SUB  #1
+        JNZ  out
+        LDA  COUNT               ; EDx: until tick x the old note goes on
+        SUB  S1
+        JC   next
+        JNZ  out
+        CALL note
+        JZ   out
+        JUMP @play
+@cut:   LDA  S1
+        SUB  COUNT
+        JNZ  out
+        STA  VOL
+        JUMP out
+@again: JZ   out, COUNT          ; E9x: each x ticks
+        JZ   out, S1
+        LDA  COUNT
+@mod:   SUB  S1
+        JZ   @play
+        JNC  @mod
+        JUMP out
+@play:  CALL trigger
+        JUMP out
+
+; ------------------------------------------------------------------------------- effects that bend the pitch
+arpeggio:
+        LDT  rows + 3, ROWP
+        JZ   out
+        CALL nibbles
+        LDA  COUNT
+@mod:   SUB  #3
+        JNC  @mod
+        ADD  #3                 ; COUNT mod 3: the note, x higher, y higher
+        JZ   out
+        SUB  #1
+        JZ   @x
+        LDA  S1
+        JUMP @up
+@x:     LDA  S0
+@up:    JZ   out
+        LDT  semitones
+        CALL multiply
+        JUMP write
+
+slide_up:
+        LDT  rows + 3, ROWP
+        CALL lower
+        LDA  PHI
+        SUB  #$80
+        JNC  @min               ; below 0
+        JNZ  out, PHI
+        LDA  PLO
+        SUB  #113
+        JNC  out
+@min:   LDA  #113
+        STA  PLO
+        LDA  #0
+        STA  PHI
+        JUMP out
+
+slide_down:
+        LDT  rows + 3, ROWP
+        CALL higher
+        LDA  PHI
+        SUB  #>856
+        JC   out
+        JNZ  @max
+        LDA  PLO
+        SUB  #<856
+        JC   out
+@max:   LDA  #<856
+        STA  PLO
+        LDA  #>856
+        STA  PHI
+        JUMP out
+
+vibrato:
+        CALL vplace
+        SUB  #32
+        JNC  @half
+        ADD  #32
+@half:  LDT  sine
+        STA  S1
+        LDA  VDEPTH
+        ADD  VDEPTH
+        MUL  S1                 ; S1 = sine * depth / 128
+        CALL vplace             ; the first half of the wave makes the period longer, the second shorter
+        SUB  #32
+        LDA  S1
+        JNC  @minus
+        ADD  PLO
+        STA  S0
+        LDA  PHI
+        JNC  @done
+        ADD  #1
+        JUMP @done
+@minus: RSUB PLO
+        STA  S0
+        LDA  PHI
+        JNC  @done
+        SUB  #1
+@done:  STA  S1
+        CALL vplace             ; go on
+        ADD  VSPEED
+        SUB  #64
+        LDA  VSPEED
+        JC   @on
+        SUB  #64
+@on:    ADD  VPOS
+        STA  VPOS
+        JUMP write
+
+; ------------------------------------------------------------------------------------ to the sample engine
+out:    LDA  PLO
+        STA  S0
+        LDA  PHI
+        STA  S1
+write:  LDT  s_shift, SMP       ; S1:S0 = the period. Twice as long for each halving of the sample rate
+        JZ   @set
+        STA  S2
+@twice: LDA  S1
+        ADD  S1
+        STA  S1
+        LDA  S0
+        ADD  S0
+        STA  S0
+        JNC  @hi
+        INC  S1
+@hi:    DJNZ @twice, S2
+        LDA  S1
+        SUB  #16
+        JC   @set
+        LDA  #$0F               ; the register has 12 bits
+        STA  S1
+        LDA  #$FF
+        STA  S0
+@set:   LOCK
+        LDT  channel, ROWP
+        MOVA CHANSEL
+        LDA  S0
+        MOVA PERL
+        LDA  S1
+        MOVA PERH
+        LDA  VOL
+        JZ   @volume
+        SUB  #1                 ; 1-64 -> 0-63
+@volume:
+        MOVA VOLUME
+        UNLOCK
+
+next:   INC  COUNT
+        CALL frame
+        LDT  rows + 16          ; the row's speed
+        SUB  COUNT
+        JNZ  @wait
+        STA  COUNT
+        LDT  channel + 3, ROWP  ; the other row buffer
+        STA  ROWP
+@wait:  WAIT 1
+        JUMP play
+
+; ---------------------------------------------------------------------------------------------- routines
+; Start the sample SMP. "out" sets its period and volume afterwards.
+trigger:
+        LOCK
+        LDT  channel, ROWP
+        MOVA CHANSEL
+        MOVE VOLUME, 0
+        .repeat 4, I
+        LDT  s_start + 32 * I, SMP
+        MOVA ADDRL + I
+        .endrepeat
+
+        ; PCM or ADPCM: change this channel's bits in SAMCFG if it was the other. The read goes through sample RAM
+        LDA  VPOS
+        SUB  #64                ; C: the channel is set to PCM
+        LDT  s_mode, SMP
+        STA  VPOS               ; the vibrato starts again, too
+        JC   @pcm
+        JNZ  @same
+        LDT  channel + 2, ROWP
+        JUMP @change
+@pcm:   JZ   @same
+        LDT  channel + 2, ROWP
+        STA  S0
+        LDA  #0
+        SUB  S0
+@change:
+        STA  S0
+        LDA  #<config
+        STA  R14
+        LDA  #>config
+        STA  R15
+        STORE SAMCFG
+        LDA  #0
+        LDT  config
+        ADD  S0
+        MOVA SAMCFG
+@same:
+        LDT  channel + 1, ROWP  ; this channel's DMA off and on: start
+        MOVA DMA
+        MOVE DMA, $0F
+        ; The engine takes the address at its next clock, up to 16 of ours after that. The next write
+        ; is at least 25 later.
+        .repeat 4, I
+        LDT  s_loop + 32 * I, SMP
+        MOVA ADDRL + I
+        .endrepeat
+        UNLOCK
+        RET
+
+; ACC = the place of this row buffer: 0 or FRAME
+frame:  LDA  ROWP
+        SUB  #FRAME
+        LDA  #0
+        JC   @first
+        LDA  #FRAME
+@first: RET
+
+; ACC != 0: there is a note in this row. S1 = its period's high byte
+note:   LDT  rows, ROWP
+        CALL nibbles
+        JNZ  @yes
+        LDT  rows + 1, ROWP
+@yes:   RET
+
+param:  LDT  rows + 3, ROWP     ; S0, S1 = the effect's x and y. ACC = S1
+        JUMP nibbles
+effect: LDT  rows + 2, ROWP     ; S1 = the effect, S0 = the sample's low bits. ACC = S1
+nibbles:
+        SPLIT S0                ; S0 = ACC / 16, S1 = ACC mod 16. ACC = S1
+        STA  S1
+        RET
+
+swap:   LDA  PLO                ; the period and the target change places
+        STA  S2
+        LDA  TLO
+        STA  PLO
+        LDA  S2
+        STA  TLO
+        LDA  PHI
+        STA  S2
+        LDA  THI
+        STA  PHI
+        LDA  S2
+        STA  THI
+        RET
+
+finetune:
+        LDT  s_fine, SMP
+        JZ   @none
+        CALL multiply
+        LDT  s_fine, SMP
+        SUB  #128
+        LDA  S0
+        JC   higher             ; finetune below 0: the product is what to add
+        STA  PLO
+        LDA  S1
+        STA  PHI
+@none:  RET
+
+; S1:S0 = period * ACC / 256
+multiply:
+        STA  S0
+        STA  S1
+        LDA  PLO
+        MUL  S0                 ; S0 = the high byte of PLO * ACC
+        LDA  PHI
+        MUL  S1                 ; S1:ACC = PHI * ACC
+        ADD  S0
+        STA  S0
+        JNC  @done
+        INC  S1
+@done:  RET
+
+higher: ADD  PLO                ; period + ACC (the pitch gets lower)
+        STA  PLO
+        JNC  @ok
+        INC  PHI
+@ok:    RET
+
+lower:  RSUB PLO                ; period - ACC
+        STA  PLO
+        JNC  @ok
+        DJNZ @ok, PHI           ; just PHI - 1
+@ok:    RET
+
+portamento:                     ; one step of PSPEED towards the target
+        CALL compare
+        JZ   @ok
+        LDA  PSPEED
+        JC   @longer
+        CALL lower
+        LDA  PHI
+        SUB  #$80
+        JNC  @there             ; below 0
+        CALL compare
+        JC   @there
+@ok:    RET
+@longer:
+        CALL higher
+        CALL compare
+        JC   @ok
+@there: LDA  TLO
+        STA  PLO
+        LDA  THI
+        STA  PHI
+        RET
+
+compare:                        ; ACC = 0: the period is the target. C: it is below it
+        LDA  PHI
+        SUB  THI
+        JNZ  @ok
+        LDA  PLO
+        SUB  TLO
+@ok:    RET
+
+slide_volume:                   ; Axy, 5xy, 6xy: x louder, or else y softer
+        CALL param
+        LDA  S0
+        JNZ  louder
+        LDA  S1
+        JUMP softer
+
+louder: ADD  VOL                ; VOL + ACC, at most 64
+        STA  VOL
+        SUB  #65
+        JC   @ok
+        LDA  #64
+        STA  VOL
+@ok:    RET
+
+softer: RSUB VOL                ; VOL - ACC, at least 0
+        JNC  @ok
+        LDA  #0
+@ok:    STA  VOL
+        RET
+
+vplace: LDA  VPOS               ; ACC = the vibrato's place, 0-63
+        SUB  #64
+        JNC  @ok
+        ADD  #64
+@ok:    RET
+
+; ------------------------------------------------------------------------------------------------ tables
+; For ROWP, in 4 bytes: CHANSEL; DMA without this channel; SAMCFG's change from ADPCM to PCM; the ROWP of the
+; same channel in the other buffer. The 2 bytes between the buffers are free.
+channel:
+        .repeat 4, I
+        .byte I + 1, 15 - (1 << I), 15 << I, FRAME + 4 * I
+        .endrepeat
+silence:
+        .byte 0, 0              ; what a channel plays when its sample is over
+        .repeat 4, I
+        .byte I + 1, 15 - (1 << I), 15 << I, 4 * I
+        .endrepeat
+semitones:                      ; 256 / 2^(n / 12); 0 isn't used
+config: .byte 0                 ; so it can hold SAMCFG for "trigger"
+        .byte $F2, $E4, $D8, $CB, $C0, $B5, $AB, $A1, $98, $90, $88, $80, $79, $72, $6C
+sine:   .byte 0, 24, 49, 74, 97, 120, 141, 161, 180, 197, 212, 224, 235, 244, 250, 253
+        .byte 255, 253, 250, 244, 235, 224, 212, 197, 180, 161, 141, 120, 97, 74, 49, 24
+code_end:
+        .assert code_end <= s_vol, "the program runs into the sample tables"

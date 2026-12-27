@@ -60,6 +60,7 @@ static char reason[170];            /* why the FIFO can't be used */
 #define REG_CAPABILITY2 0xD220u
 #define REG_SIOCTL      0xD222u
 #define CAP2_NEEDED     0x0Eu   /* copper, 64K sample RAM, SIO FIFO */
+#define CAP2_PLAYER     0x06u   /* copper, 64K sample RAM */
 #define SIOCTL_LEVEL    0x08u
 /* the Atari */
 #define PBCTL       0xD303u
@@ -206,19 +207,25 @@ static void ram_read(uint16_t a, uint8_t *to, uint8_t n)
     } while (--n);
 }
 
-static uint8_t has_fifo(void)
+/* CAPABILITY2 has all of these bits */
+static uint8_t capable(uint8_t bits)
 {
     uint8_t ok;
     POKE(REG_CFGUNLOCK, 0x3F);
     /* RESTRICT bit 7 is 0 on a core with CAPABILITY2 */
     ok = PEEK(REG_CFGID) == 1u && !(PEEK(REG_CFG_RESTRICT) & 0x80u)
-         && (PEEK(REG_CAPABILITY2) & CAP2_NEEDED) == CAP2_NEEDED;
-    if (ok) {
+         && (PEEK(REG_CAPABILITY2) & bits) == bits;
+    if (ok && bits == CAP2_NEEDED) {    /* fifo_open() only: later they are the loader's own */
         old_border = PEEK(REG_SIOBORDER) & 0x3Fu;
         old_sioctl = PEEK(REG_SIOCTL);
     }
     POKE(REG_CFGUNLOCK, 0x00);
     return ok;
+}
+
+uint8_t copper_can_play(void)
+{
+    return capable(CAP2_PLAYER);
 }
 
 static void copper_on(void)
@@ -806,7 +813,7 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     uint8_t t;
     is_open = 0;
     fifo_in_folder = 0;
-    if (!has_fifo()) return "core without FIFO or copper";
+    if (!capable(CAP2_NEEDED)) return "core without FIFO or copper";
 
     if ((filename[0] | 0x20) != 'd') return "not a D: file";
     unit = 1;

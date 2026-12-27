@@ -17,6 +17,7 @@
 
 #define MOD_TIMING_VBI      0u
 #define MOD_TIMING_TIMER    1u
+#define MOD_TIMING_COPPER   2u      /* the copper plays (cop_player.h) */
 
 /* PokeyMAX core clock = 2*phi2.  Sample period conversion uses the
  * PAL Paula-compatible clock; tracker tick timing is selected at runtime. */
@@ -116,7 +117,7 @@ typedef struct {
     uint8_t  speed;                /* ticks per row */
     uint16_t bpm;
     uint8_t  vbi_hz;               /* detected playback VBI rate: 50 PAL or 60 NTSC */
-    uint8_t  timing_mode;          /* MOD_TIMING_VBI or MOD_TIMING_TIMER */
+    uint8_t  timing_mode;          /* MOD_TIMING_* */
 
     /* Pattern break/jump */
     uint8_t  pattern_break;

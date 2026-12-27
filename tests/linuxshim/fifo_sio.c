@@ -6,6 +6,7 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     (void)filename; (void)bm; (void)check; (void)len;
     return "not an Atari";
 }
+uint8_t  copper_can_play(void) { return 0; }
 uint16_t fifo_ram_base(void) { return 0; }
 uint8_t  fifo_divisor(void) { return 0; }
 uint8_t  fifo_skip(uint32_t n) { (void)n; return 1; }

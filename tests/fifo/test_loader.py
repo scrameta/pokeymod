@@ -26,9 +26,12 @@ def make(lengths, patterns=2, loops=()):
 def load(disk, data, args, **k):
     a = Atari(XEX, LAB, disk, data, args, **k).run()
     b = a.struct(MODSIZE); assert '<exit>' not in a.text, a.text
+    # mod.timing_mode: the copper plays, if there is one
+    assert b[473] == (2 if a.fifo_core and '/S' not in args and '/6' not in args and '/T' not in args else '/T' in args), b[473]
     out = []
     for i in range(32):
         e = b[MODSIZE - 2 - 384 + 12 * i:][:12]; w = lambda o: e[o] | e[o + 1] << 8
+        assert not w(0) or w(7) >= (0x800 if b[473] == 2 else 0), 'a sample in the copper\'s RAM'
         out.append((w(0), e[2], w(3), w(5), e[11], bytes(a.ram[w(7):w(7) + w(9)]) if w(0) else b''))
     return a, out
 
@@ -114,6 +117,8 @@ CASES = {
     'dies': lambda: case('drive stops answering', disks.sparta(SMALL), SMALL, use=False, fault=lambda n: n > 60 and 'nak'),
     'oldcore': lambda: case('core without FIFO', disks.sparta(SMALL), SMALL, use=False, fifo_core=False),
     'other': lambda: case('a file of that name, but not it', disks.sparta(SMALL[:1084] + b'x' + SMALL[1085:]), SMALL, use=False),
+    'by6502': lambda: case('/6: the 6502 plays', disks.sparta(SMALL), SMALL, arg='/6 D1:MUSIC>AGEND.MOD'),
+    'timer': lambda: case('/T: the 6502 plays, with a timer', disks.sparta(SMALL), SMALL, arg='/T D1:MUSIC>AGEND.MOD'),
     'full': lambda: case('62K of PCM, to the last byte', disks.sparta(FULL), FULL),
 }
 FULL = make([62464, 1024])
