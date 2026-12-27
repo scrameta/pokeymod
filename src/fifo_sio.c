@@ -975,7 +975,7 @@ void fifo_close(void)
     POKE(REG_CTICKL, 0);                /* the usual tick */
     POKE(REG_CTICKH, 0);
     ram_read(STRAYS, tail, 2);
-    printf("SIO FIFO: %u sectors, gap %u ms\n%u stray bytes. Retries: %u no answer, %u refused,\n %u no data, %u bad data\n",
+    printf("SIO FIFO: %u sectors, gap %u ms,\n %u stray bytes\nRetries: %u no answer, %u refused,\n %u no data, %u bad data\n",
            sectors, gap, tail[0], retries[0], retries[1], retries[2], retries[3]);
     if (retry_count) {
         printf(" at");
