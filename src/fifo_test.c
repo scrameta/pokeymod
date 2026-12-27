@@ -15,6 +15,9 @@
  *   M  the same when all of them are there: always 131
  *   Q  the copper takes the bytes when all of them are there
  *   R  the copper takes 64 bytes while others still come
+ *
+ *   FIFOTEST D4: S     counts the commands that the drive doesn't answer, 200 for each combination of
+ *                      how long COMMAND is low before the first byte, and how long after the last answer
  */
 
 #define FIFO_TEST
@@ -212,6 +215,37 @@ static void test_take(char mode)
     if (good < TRIES) printf(" %u left, %s\n", last, bad);
 }
 
+#define COMMANDS 200u
+static void test_commands(void)
+{
+    static const uint8_t leads[3] = { 8, 16, 40 };      /* 1, 2 and 5 ms, in units of 128 us */
+    uint8_t combination, n, level, t, none, part, last;
+
+    printf("%u commands, COMMAND low for a time\nbefore the first byte, and a gap after\nthe last answer. 1 minute.\n", COMMANDS);
+    for (combination = 0; combination < 6u; combination++) {
+        lead = leads[combination >> 1];
+        none = part = last = 0;
+        for (n = 0; n < COMMANDS; n++) {
+            order_deaf();
+            t = PEEK(RTCLOK);
+            do {
+                level = PEEK(REG_LEVEL);
+            } while (level < ANSWER && (uint8_t)(PEEK(RTCLOK) - t) < 12u);
+            if (level == 0u) ++none;
+            else if (level < ANSWER) {
+                ++part;
+                last = level;
+            }
+            if (level < ANSWER) pause_frames(28);
+            else if (combination & 1u) lines(156);
+        }
+        printf("S: low %u ms, gap %u ms: %u unheard", (lead + 1u) >> 3, combination & 1u ? 20u : 0u, none);
+        if (part) printf(", %u cut (%u)", part, last);
+        printf("\n");
+    }
+    lead = 16;
+}
+
 int main(int argc, char *argv[])
 {
     uint8_t i, high;
@@ -242,12 +276,18 @@ int main(int argc, char *argv[])
         if (sum > 255u) sum -= 255u;
     }
     os[130] = (uint8_t)sum;
-    if (argc > 2) divisor = (uint8_t)atoi(argv[2]);
+    if (argc > 2 && argv[2][0] <= '9') divisor = (uint8_t)atoi(argv[2]);
 
-    printf("FIFOTEST 3: D%u: divisor %u of %u, %u\n", unit, divisor, high, old_border);
+    printf("FIFOTEST 4: D%u: divisor %u of %u, %u\n", unit, divisor, high, old_border);
     printf("Boot %02X%02X%02X%02X%02X%02X%02X%02X, sum %02X\n", map[0], map[1], map[2], map[3], map[4], map[5], map[6], map[7], os[130]);
     copper_on();
     serial_on();
+    if (argc > 2 && argv[2][0] > '9') {
+        test_commands();
+        POKE(REG_CCTRL, CCTRL_STOPALL);
+        serial_off();
+        return 0;
+    }
     test('A');
     test('B');
     test('C');

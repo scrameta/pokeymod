@@ -18,3 +18,6 @@ run('D4:', 5, drive=4)
 run('D1: 40', 5)
 run('D1:', 0, stray=(0x20,))
 run('D1:', 1, fault=lambda n: 'checksum')     # R doesn't get as far as the checksum
+t = Atari(XEX, {'_load_patterns_to_banks': -1}, DISK, b'', 'D1: S', fault=lambda n: 'silent' if n % 50 == 0 else None).run().text
+print(t)
+assert t.count('gap 0 ms: 4 unheard') == 3 and t.count('gap 20 ms: 4 unheard') == 3

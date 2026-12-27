@@ -81,8 +81,10 @@ static uint8_t  unit, divisor;
 static uint8_t  tries;
 #ifdef FIFO_TEST
 static uint8_t  deaf;               /* 1: send_command() doesn't start the copper */
+static uint8_t  lead = 16;          /* COMMAND before the first byte, in units of 2 scanlines */
 #else
 #define deaf 0
+#define lead 16                     /* 2 ms: AspeQt and RespeQt drop what comes before they see COMMAND */
 #endif
 static uint8_t  par[5];             /* a thread's parameters */
 
@@ -297,7 +299,7 @@ static void send_command(uint8_t command, uint16_t aux)
 
     SEI();                              /* the serial IRQs are polled here */
     POKE(PBCTL, 0x34);                  /* COMMAND */
-    lines(16);                          /* 2 ms: AspeQt and RespeQt drop what comes before they see COMMAND */
+    lines(lead);
     POKE(REG_SKCTL, SKCTL_SEND);
     for (i = 0; i < 5u; i++) {
         POKE(REG_POKEY_IRQEN, 0x00);
