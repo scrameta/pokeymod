@@ -242,7 +242,10 @@ class Atari:
     def sio(self):
         m = self.m; buf = m[0x304] | m[0x305] << 8; cmd = m[0x302]; m[0x303] = 1
         self.extra += 0.0004 if self.pbi else 0.02; self.fast = False
-        if self.pbi and cmd != 0x53: m[0x303] = 139; return
+        if self.pbi:                                    # it may send a whole sector, whatever the DCB says
+            for i in range(512): m[buf + i] = 0xE5
+            end = self.labels.get('_pattern_buffer', buf) + 1024; assert buf + 512 <= end, 'over the end of the buffer'
+            if cmd != 0x53: m[0x303] = 139; return
         if self.sio_errors: self.sio_errors -= 1; m[0x303] = 138; return
         if cmd == 0x53: d = [0x20 if self.disk.dd else 0, 255, 224, 0]
         elif cmd == 0x3F: d = [self.divisor]

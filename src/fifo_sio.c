@@ -325,6 +325,15 @@ static void send_command(uint8_t command, uint16_t aux)
     CLI();
 }
 
+/* What the OS reads goes here. There is room for 512 bytes, as a hard disk may send a whole sector whatever the
+ * length in the DCB. */
+#ifdef FIFO_TEST
+static uint8_t os_answer[512];
+#else
+#include "mod_pattern_bank_loader.h"
+#define os_answer (pattern_buffer + 512)    /* the first 256 bytes are fifo_open()'s check[] */
+#endif
+
 /* A command to the drive through the OS, before the copper takes the port. Returns 1 if it worked. */
 static uint8_t os_command(uint8_t command, uint8_t n, uint8_t aux)
 {
@@ -332,8 +341,8 @@ static uint8_t os_command(uint8_t command, uint8_t n, uint8_t aux)
     DCB[1] = unit;
     DCB[2] = command;
     DCB[3] = 0x40;
-    DCB[4] = (uint8_t)((uint16_t)map & 0xFFu);
-    DCB[5] = (uint8_t)((uint16_t)map >> 8);
+    DCB[4] = (uint8_t)((uint16_t)os_answer & 0xFFu);
+    DCB[5] = (uint8_t)((uint16_t)os_answer >> 8);
     DCB[6] = 3;
     DCB[8] = n;
     DCB[9] = 0;
@@ -824,9 +833,9 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
         sprintf(reason, "D%u: isn't a serial drive", unit);
         return reason;
     }
-    dd = (map[0] & 0x20u) != 0u;
+    dd = (os_answer[0] & 0x20u) != 0u;
     divisor = 0x28;
-    if (os_command(0x3F, 1, 0) && map[0] < 0x28u) divisor = map[0];
+    if (os_command(0x3F, 1, 0) && os_answer[0] < 0x28u) divisor = os_answer[0];
 
     is_open = 1;
     rx_busy = 0;

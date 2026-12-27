@@ -260,7 +260,7 @@ int main(int argc, char *argv[])
         return 1;
     }
     divisor = 0x28;
-    if (os_command(0x3F, 1, 0) && map[0] < 0x28u) divisor = map[0];
+    if (os_command(0x3F, 1, 0) && os_answer[0] < 0x28u) divisor = os_answer[0];
     high = divisor;
     if (!os_command(0x52, 128, 1)) {
         printf("The OS can't read D%u: (status %u)\n", unit, DCB[3]);
@@ -269,15 +269,15 @@ int main(int argc, char *argv[])
     os[0] = 'A';
     os[1] = 'C';
     for (i = 0; i < 128u; i++) {
-        os[i + 2u] = map[i];
-        sum += map[i];
+        os[i + 2u] = os_answer[i];
+        sum += os_answer[i];
         if (sum > 255u) sum -= 255u;
     }
     os[130] = (uint8_t)sum;
     if (argc > 2 && argv[2][0] <= '9') divisor = (uint8_t)atoi(argv[2]);
 
     printf("FIFOTEST 5: D%u: divisor %u of %u, %u\n", unit, divisor, high, old_border);
-    printf("Boot %02X%02X%02X%02X%02X%02X%02X%02X, sum %02X\n", map[0], map[1], map[2], map[3], map[4], map[5], map[6], map[7], os[130]);
+    printf("Boot %02X%02X%02X%02X%02X%02X%02X%02X, sum %02X\n", os_answer[0], os_answer[1], os_answer[2], os_answer[3], os_answer[4], os_answer[5], os_answer[6], os_answer[7], os[130]);
     copper_on();
     serial_on();
     if (argc > 2 && argv[2][0] > '9') {
