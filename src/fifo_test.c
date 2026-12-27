@@ -8,13 +8,20 @@
  *   B  the 6502 alone; it takes each byte as it comes
  *   C  the copper, while the 6502 stays off PokeyMAX's registers
  *   D  the copper, while the 6502 polls CSIG, as the MOD loader does
+ *
+ * and then looks at the two registers that the copper uses:
+ *
+ *   L  the copper copies LEVEL to sample RAM all the time while the bytes come: it may only grow by 1
+ *   Q  the copper takes the bytes when all of them are there
+ *   R  the copper takes 64 bytes while others still come
  */
 
 #define FIFO_TEST
 #include "fifo_sio.c"
+#include "fifotest_cop.h"
 #include <stdlib.h>
 
-#define TRIES  8u
+#define TRIES  6u
 #define ANSWER 131u                 /* ACK, COMPLETE, 128 bytes, checksum */
 #define ROOM   200u
 
@@ -94,6 +101,104 @@ static void test(char mode)
     if (good < TRIES) printf(" %s\n %s\n", line, bad);
 }
 
+/* Start one of our own copper programs. The bytes go to LOG. */
+#define LOG      0x1000u
+#define LOG_SIZE 0x4000u
+
+static void start_test(uint16_t address, uint8_t n)
+{
+    POKE(REG_CSIG, 0xFF);
+    POKE(REG_CADDRL, address & 0xFFu);
+    POKE(REG_CADDRH, address >> 8);
+    POKE(REG_CBASE, 0);
+    POKE(REG_CPARAM, n);
+    POKE(REG_CSTART, 0);
+}
+
+/* The pointer R14,R15, which only the copper's own memory has. Before the start. */
+static void set_pointer(uint16_t to)
+{
+    POKE(REG_RAMADDRL, 0x1Eu);
+    POKE(REG_RAMADDRH, 0);
+    POKE(REG_RAMDATAINC, to & 0xFFu);
+    POKE(REG_RAMDATAINC, to >> 8);
+}
+
+static void order_deaf(void)
+{
+    deaf = 1;
+    rx_sector = 1;
+    rx_buffer = 1;
+    order();
+}
+
+static void stop_test(void)
+{
+    while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
+    POKE(REG_CKILL, 1);
+    pause_frames(1);
+}
+
+static void test_level(void)
+{
+    static uint8_t first[4];            /* the value before a wrong one, it, and the two after */
+    uint8_t n, v, last, left = 0;
+    uint16_t i, bad = 0;
+
+    for (n = 0; n < 4u; n++) {
+        set_pointer(LOG);
+        order_deaf();
+        start_test(TEST_LOG_LEVEL, 0);
+        pause_frames(12);
+        left = PEEK(REG_LEVEL);
+        stop_test();
+        last = 0;
+        for (i = 0; i < LOG_SIZE; i++) {
+            POKE(REG_RAMADDRL, i & 0xFFu);
+            POKE(REG_RAMADDRH, (LOG >> 8) + (i >> 8));
+            v = PEEK(REG_RAMDATA);
+            if (v == last) continue;
+            if (v == (uint8_t)(last + 1u)) {
+                last = v;
+                continue;
+            }
+            if (bad++ == 0u) {
+                first[0] = last;
+                ram_read(LOG + i, first + 1, 3);
+            }
+        }
+    }
+    printf("L: %u wrong, end %u, %u\n", bad, last, left);
+    if (bad) printf(" %02X, then %02X%02X%02X\n", first[0], first[1], first[2], first[3]);
+}
+
+static void test_take(char mode)
+{
+    static char line[60], bad[60];
+    uint8_t n, good = 0, left, last = 0;
+    uint8_t bytes = mode == 'Q' ? ANSWER : 64u;
+
+    bad[0] = '\0';
+    for (n = 0; n < TRIES; n++) {
+        set_pointer(LOG);
+        order_deaf();
+        if (mode == 'Q') pause_frames(12);
+        start_test(mode == 'Q' ? TEST_TAKE : TEST_TAKE_64, bytes);
+        pause_frames(12);
+        left = PEEK(REG_LEVEL);
+        stop_test();
+        ram_read(LOG, got, bytes);
+        if (compare(got, os, bytes, line) && left == (uint8_t)(ANSWER - bytes)) {
+            ++good;
+        } else {
+            strcpy(bad, line);
+            last = left;
+        }
+    }
+    printf("%c: %u of %u good\n", mode, good, TRIES);
+    if (good < TRIES) printf(" %u left, %s\n", last, bad);
+}
+
 int main(int argc, char *argv[])
 {
     uint8_t i, high;
@@ -126,7 +231,7 @@ int main(int argc, char *argv[])
     os[130] = (uint8_t)sum;
     if (argc > 2) divisor = (uint8_t)atoi(argv[2]);
 
-    printf("FIFOTEST 1: D%u: divisor %u, drive %u, border %u\n", unit, divisor, high, old_border);
+    printf("FIFOTEST 2: D%u: divisor %u of %u, %u\n", unit, divisor, high, old_border);
     printf("Boot %02X%02X%02X%02X%02X%02X%02X%02X, sum %02X\n", map[0], map[1], map[2], map[3], map[4], map[5], map[6], map[7], os[130]);
     copper_on();
     serial_on();
@@ -134,7 +239,14 @@ int main(int argc, char *argv[])
     test('B');
     test('C');
     test('D');
-    test('A');
+    for (sum = 0; sum < TEST_SIZE; sum++) {     /* no thread runs now */
+        POKE(REG_RAMADDRL, (TEST_ORG + sum) & 0xFFu);
+        POKE(REG_RAMADDRH, (TEST_ORG + sum) >> 8);
+        POKE(REG_RAMDATA, test_code[sum]);
+    }
+    test_level();
+    test_take('Q');
+    test_take('R');
     POKE(REG_CCTRL, CCTRL_STOPALL);
     serial_off();
     return 0;

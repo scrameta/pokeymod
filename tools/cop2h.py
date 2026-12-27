@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """cop2h.py IN.cop OUT.h: assemble a copper program into a C header, with its labels as COP_NAME.
+cop2h.py IN.cop OUT.h PREFIX LABEL...: the same for a program without tables below it, with these labels.
 copasm.py is a copy of the one in atari_xl_fpga (atari_800xl/atari_chips/pokeyv2/copper_tools)."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -15,16 +16,17 @@ def image(p):
 
 
 def main():
-    src, out = sys.argv[1:]
-    p = assemble(src); org, code = image(p)
-    want = ('rx_sector', 'cv_init', 'cv_copy', 'cv_pcm', 'cv_adpcm', 'cv_flush', 'buffer0', 'buffer1', 'samples',
+    src, out, *more = sys.argv[1:]
+    p = assemble(src); org, code = (p.org, p.code) if more else image(p)
+    prefix = more[0] if more else 'COP'
+    want = more[1:] or ('rx_sector', 'cv_init', 'cv_copy', 'cv_pcm', 'cv_adpcm', 'cv_flush', 'buffer0', 'buffer1', 'samples',
             'SIG_RX_OK', 'SIG_RX_BAD', 'SIG_RX_ACK', 'SIG_CV')
     with open(out, 'w') as f:
         f.write('/* Made from %s by tools/%s (make copper). Do not edit. */\n' % (src, os.path.basename(__file__)))
-        f.write('#define COP_ORG 0x%04Xu\n#define COP_SIZE %du\n' % (org, len(code)))
+        f.write('#define %s_ORG 0x%04Xu\n#define %s_SIZE %du\n' % (prefix, org, prefix, len(code)))
         for n in want:
-            f.write('#define COP_%s %s\n' % (n.upper(), '%du' % p.symbols[n] if n[:3] == 'SIG' else '0x%04Xu' % p.symbols[n]))
-        f.write('static const uint8_t cop_code[COP_SIZE] = {\n')
+            f.write('#define %s_%s %s\n' % (prefix, n.upper(), '%du' % p.symbols[n] if n[:3] == 'SIG' else '0x%04Xu' % p.symbols[n]))
+        f.write('static const uint8_t %s_code[%s_SIZE] = {\n' % (prefix.lower(), prefix))
         for i in range(0, len(code), 16):
             f.write('    ' + ','.join('0x%02X' % b for b in code[i:i + 16]) + ',\n')
         f.write('};\n')

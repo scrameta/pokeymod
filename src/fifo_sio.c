@@ -358,6 +358,7 @@ static void rx_start(uint16_t sector, uint8_t buffer)
 }
 
 /* What went wrong at the last try. */
+static uint16_t sectors, retries;   /* so far */
 static uint8_t failure;
 static uint8_t extra;               /* bytes that came after bad data, */
 static uint8_t tail[4];             /* and the first of them */
@@ -379,7 +380,10 @@ static uint8_t rx_finish(void)
         failure = s ? FAIL_NAK : FAIL_NO_ACK;
         if (s & SIG_ACK) {
             if (!(s & SIG_BAD)) s = wait_signal(SIG_OK | SIG_BAD, 250);
-            if (s & SIG_OK) return 0;
+            if (s & SIG_OK) {
+                ++sectors;
+                return 0;
+            }
             failure = s ? FAIL_BAD_DATA : FAIL_NO_DATA;
         }
         while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
@@ -394,6 +398,7 @@ static uint8_t rx_finish(void)
             problem = PROBLEM_READ;
             return 1;
         }
+        ++retries;
         order();
     }
 }
@@ -781,6 +786,7 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     avail = 0;
     spartados = 0;
     long_boot = 0;
+    sectors = retries = 0;
     copper_on();
     serial_on();
 
@@ -910,6 +916,6 @@ void fifo_close(void)
     rx_drop();
     POKE(REG_CCTRL, CCTRL_STOPALL);
     ram_read(STRAYS, tail, 2);
-    if (tail[0]) printf("SIO FIFO: %u stray bytes, last $%02X\n", tail[0], tail[1]);
+    printf("SIO FIFO: %u sectors, %u retries,\n%u stray bytes\n", sectors, retries, tail[0]);
     serial_off();
 }

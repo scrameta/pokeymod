@@ -1,0 +1,36 @@
+; fifotest.cop - FIFOTEST.XEX's own copper programs, above modload.cop's (src/fifo_test.c)
+; Each is started on thread 0 with R14,R15 = where the bytes go.
+
+LEVEL   = $0B
+SERIN   = $0D
+SIG_END = 0
+
+        .org $0800
+
+; LEVEL, 16384 times, from the first byte on. Nothing takes bytes from the FIFO, so it can only grow by 1.
+log_level:
+        WAITCLR LEVEL, $FF
+        LDA  #64
+        STA  R1
+@page:  LDA  #0
+        STA  R0
+        LOCK
+@next:  STORE LEVEL
+        DJNZ @next, R0
+        UNLOCK
+        DJNZ @page, R1
+        SIGNAL SIG_END
+        STOP
+
+; R0 bytes from SERIN, as fast as it goes
+take:   LOCK
+@next:  STORE SERIN
+        DJNZ @next, R0
+        SIGNAL SIG_END
+        STOP
+
+; the same, once 64 bytes are there
+take_64:
+        WAITCLR LEVEL, $C0
+        WAITCLR LEVEL, $C0
+        JUMP take

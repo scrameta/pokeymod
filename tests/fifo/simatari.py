@@ -26,7 +26,7 @@ class Atari:
         # the copper and the sample RAM
         self.ram = bytearray(65536); self.cop = Model(self.ram); self.cop.run_on = False
         self.cop.on_read[0x0B] = self.level; self.cop.on_read[0x0D] = self.serin
-        self.ptr = 0; self.cop.write = self.cop_write; self.ctime = 0.0; self.sigs = []; self.sig = 0
+        self.slice_start = None; self.ptr = 0; self.cop.write = self.cop_write; self.ctime = 0.0; self.sigs = []; self.sig = 0
         self.par = []; self.reg = {}; self.base = 0
         # POKEY
         self.fifo = []; self.arrive = 0; self.border = self.default = 0x10; self.sioctl = 0; self.config = False
@@ -64,7 +64,7 @@ class Atari:
             m.serve()
             t = m.pick() if m.run_on else None
             if t is None: self.ctime = now; break
-            m.cur = t; n = m.instr; go = m.slice(t)
+            m.cur = t; n = self.slice_start = m.instr; go = m.slice(t); self.slice_start = None
             self.ctime += (m.instr - n + 1) * COPPER_INSTR
             if m.sig: self.sigs.append((self.ctime, m.sig)); m.sig = 0
             if not go and bin(m.ready & m.running).count('1') == 1 and not m.queue:     # polling: on to the next byte
@@ -80,7 +80,15 @@ class Atari:
     def ramport(self, a, v):
         if a == 0x84: self.ptr = self.ptr & 0xFF00 | v
         elif a == 0x85: self.ptr = self.ptr & 255 | v << 8
-        else: self.ram[self.ptr] = v; self.ptr = self.ptr + 1 & 0xFFFF
+        else: self.poke(v); self.ptr = self.ptr + 1 & 0xFFFF
+
+    def poke(self, v):
+        self.ram[self.ptr] = v
+        if self.ptr < 0x200 and self.ptr & 0x30 == 0x10: self.cop.th[self.ptr >> 6].r[self.ptr & 15] = v     # R0-R15
+
+    def peek(self):
+        if self.ptr < 0x200 and self.ptr & 0x30 == 0x10: return self.cop.th[self.ptr >> 6].r[self.ptr & 15]
+        return self.ram[self.ptr]
 
     def quiet(self):
         """the 6502 touches the sample RAM port: thread 1 must not be using it"""
@@ -91,12 +99,16 @@ class Atari:
         r = self.reg
         return self.fifo_core and r.get(8) == 0x28 and r.get(15, 3) & 0x30 and r.get(6) == 0 and r.get(4, 0) < self.border
 
+    def bus_time(self):
+        """now, for a read by the copper in the middle of a slice"""
+        return self.ctime + (0 if self.slice_start is None else (self.cop.instr - self.slice_start) * COPPER_INSTR)
+
     def level(self):
         assert self.sioctl & 8 and self.active(), 'LEVEL read with the FIFO off'
-        return min(255, sum(1 for b in self.fifo if b[0] <= self.ctime))
+        return min(255, sum(1 for b in self.fifo if b[0] <= self.bus_time()))
 
     def serin(self):
-        assert self.fifo and self.fifo[0][0] <= self.ctime, 'SERIN read with the FIFO empty'
+        assert self.fifo and self.fifo[0][0] <= self.bus_time(), 'SERIN read with the FIFO empty'
         return self.fifo.pop(0)[1]
 
     # ------------------------------------------------------------ registers
@@ -113,7 +125,7 @@ class Atari:
         if r == 0x86:
             self.quiet()
             assert not self.cop.running, 'the 6502 reads sample RAM while the copper runs'     # wrong bytes on the core
-            return self.ram[self.ptr]
+            return self.peek()
         if r == 0x95: self.copper(); return (1 if self.cop.run_on else 0) | (0x40 if self.cop.queue else 0)
         if r == 0x9A: self.copper(); return self.sig
         return 0xFF
@@ -136,6 +148,7 @@ class Atari:
                 if self.noise and len(self.frame) == 3: self.fifo.append((t, 0xFF))
         elif r == 0x0E: self.irqen = v
         elif r in (0x84, 0x85, 0x87): self.quiet(); self.ramport(r, v)
+        elif r == 0x86: self.quiet(); self.poke(v)
         elif 0x95 <= r <= 0x9E:
             self.copper(); m = self.cop
             if r == 0x95:

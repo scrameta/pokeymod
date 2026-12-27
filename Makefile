@@ -57,7 +57,9 @@ all: modplay.xex modload.xex modply.xex fifo.xex fifotest.xex test2.xex test3.xe
 .PHONY: all player test2 test3 test3-adpcm test4 test5 test6 test7 test8 test9 test9b test10 test11 test-adpcm-linux copper test-fifo clean
 
 # The FIFO loader's copper program. Its header is in git, so this needs Python only after a change.
-copper: include/modload_cop.h
+copper: include/modload_cop.h include/fifotest_cop.h
+include/fifotest_cop.h: copper/fifotest.cop tools/cop2h.py tools/copasm.py
+	python3 tools/cop2h.py copper/fifotest.cop $@ TEST log_level take take_64
 include/modload_cop.h: copper/modload.cop tools/cop2h.py tools/copasm.py
 	python3 tools/cop2h.py copper/modload.cop $@
 
@@ -82,7 +84,7 @@ fifo.xex: src/fifo_main.c include/pokeymax.h
 	@echo "Built: fifo.xex ($$(wc -c < fifo.xex) bytes)"
 
 # Reads sector 1 through the FIFO in four ways, to look for faults
-fifotest.xex: src/fifo_test.c src/fifo_sio.c include/modload_cop.h include/pokeymax.h
+fifotest.xex: src/fifo_test.c src/fifo_sio.c include/modload_cop.h include/fifotest_cop.h include/pokeymax.h
 	cl65 $(CFLAGS) --start-addr 0x2400 -o fifotest.xex src/fifo_test.c
 	@echo "Built: fifotest.xex ($$(wc -c < fifotest.xex) bytes)"
 
