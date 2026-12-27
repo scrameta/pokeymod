@@ -2,6 +2,7 @@
 #define TEST_ORG 0x0800u
 #define TEST_SIZE 43u
 #define TEST_LOG_LEVEL 0x0800u
+#define TEST_LOG_NOW 0x0803u
 #define TEST_TAKE 0x0819u
 #define TEST_TAKE_64 0x0822u
 static const uint8_t test_code[TEST_SIZE] = {

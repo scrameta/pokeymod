@@ -59,7 +59,7 @@ all: modplay.xex modload.xex modply.xex fifo.xex fifotest.xex test2.xex test3.xe
 # The FIFO loader's copper program. Its header is in git, so this needs Python only after a change.
 copper: include/modload_cop.h include/fifotest_cop.h
 include/fifotest_cop.h: copper/fifotest.cop tools/cop2h.py tools/copasm.py
-	python3 tools/cop2h.py copper/fifotest.cop $@ TEST log_level take take_64
+	python3 tools/cop2h.py copper/fifotest.cop $@ TEST log_level log_now take take_64
 include/modload_cop.h: copper/modload.cop tools/cop2h.py tools/copasm.py
 	python3 tools/cop2h.py copper/modload.cop $@
 

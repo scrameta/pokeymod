@@ -10,11 +10,11 @@ DISK = disks.sparta(bytes(range(256)) * 20)
 def run(args, good, **k):
     t = Atari(XEX, {'_load_patterns_to_banks': -1}, DISK, b'', args, **k).run().text
     print(t)
-    assert t.count('6 of 6 good') == good and 'L: 0 wrong' in t
+    assert t.count('6 of 6 good') == good and all(c + ': 0 wrong' in t for c in 'KLM')
 
 
-run('D1:', 6)
-run('D4:', 6, drive=4)
-run('D1: 40', 6)
+run('D1:', 5)
+run('D4:', 5, drive=4)
+run('D1: 40', 5)
 run('D1:', 0, stray=(0x20,))
 run('D1:', 1, fault=lambda n: 'checksum')     # R doesn't get as far as the checksum

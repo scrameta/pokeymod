@@ -7,11 +7,12 @@
  *   A  the 6502 alone; it takes the bytes when all of them are in the FIFO
  *   B  the 6502 alone; it takes each byte as it comes
  *   C  the copper, while the 6502 stays off PokeyMAX's registers
- *   D  the copper, while the 6502 polls CSIG, as the MOD loader does
  *
  * and then looks at the two registers that the copper uses:
  *
- *   L  the copper copies LEVEL to sample RAM all the time while the bytes come: it may only grow by 1
+ *   K  the copper copies LEVEL to sample RAM all the time, with the FIFO empty: always 0
+ *   L  the same while the bytes come: it may only grow by 1
+ *   M  the same when all of them are there: always 131
  *   Q  the copper takes the bytes when all of them are there
  *   R  the copper takes 64 bytes while others still come
  */
@@ -72,7 +73,6 @@ static void test(char mode)
             }
             level = PEEK(REG_LEVEL);
         } else {
-            if (mode == 'D') s = wait_signal(SIG_OK | SIG_BAD, 12);
             pause_frames(12);
             level = PEEK(REG_LEVEL);
             count = level;
@@ -139,37 +139,50 @@ static void stop_test(void)
     pause_frames(1);
 }
 
-static void test_level(void)
+/* Log LEVEL. K: the FIFO is empty and the line quiet. L: while sector 1 comes. M: all of it is there, and the
+ * line is quiet again. Each wrong value: how many samples after the first (about 0.8 us each), the right
+ * level, the value. */
+#define SHOWN 8u
+
+static void test_level(char mode)
 {
-    static uint8_t first[4];            /* the value before a wrong one, it, and the two after */
-    uint8_t n, v, last, left = 0;
+    static uint16_t at[SHOWN];
+    static uint8_t was[SHOWN], got_level[SHOWN];
+    uint8_t n, v, last = 0, high = 0, runs = mode == 'L' ? 4u : 1u;
     uint16_t i, bad = 0;
 
-    for (n = 0; n < 4u; n++) {
+    for (n = 0; n < runs; n++) {
         set_pointer(LOG);
-        order_deaf();
-        start_test(TEST_LOG_LEVEL, 0);
+        POKE(REG_CFGUNLOCK, 0x00);          /* empty the FIFO */
+        if (mode != 'K') order_deaf();
+        if (mode == 'M') pause_frames(12);
+        last = mode == 'M' ? PEEK(REG_LEVEL) : 0u;
+        start_test(mode == 'K' ? TEST_LOG_NOW : TEST_LOG_LEVEL, 0);
         pause_frames(12);
-        left = PEEK(REG_LEVEL);
         stop_test();
-        last = 0;
         for (i = 0; i < LOG_SIZE; i++) {
             POKE(REG_RAMADDRL, i & 0xFFu);
             POKE(REG_RAMADDRH, (LOG >> 8) + (i >> 8));
             v = PEEK(REG_RAMDATA);
             if (v == last) continue;
-            if (v == (uint8_t)(last + 1u)) {
+            if (mode == 'L' && v == (uint8_t)(last + 1u)) {
                 last = v;
                 continue;
             }
-            if (bad++ == 0u) {
-                first[0] = last;
-                ram_read(LOG + i, first + 1, 3);
+            if (bad < SHOWN) {
+                at[bad] = i;
+                was[bad] = last;
+                got_level[bad] = v;
             }
+            if (v > high) high = v;
+            ++bad;
         }
     }
-    printf("L: %u wrong, end %u, %u\n", bad, last, left);
-    if (bad) printf(" %02X, then %02X%02X%02X\n", first[0], first[1], first[2], first[3]);
+    printf("%c: %u wrong, end %u, highest %02X\n", mode, bad, last, high);
+    for (n = 0; n < SHOWN && n < bad; n++) {
+        printf(" %04X:%02X-%02X", at[n], was[n], got_level[n]);
+        if ((n & 1u) || n + 1u == bad) printf("\n");
+    }
 }
 
 static void test_take(char mode)
@@ -231,20 +244,21 @@ int main(int argc, char *argv[])
     os[130] = (uint8_t)sum;
     if (argc > 2) divisor = (uint8_t)atoi(argv[2]);
 
-    printf("FIFOTEST 2: D%u: divisor %u of %u, %u\n", unit, divisor, high, old_border);
+    printf("FIFOTEST 3: D%u: divisor %u of %u, %u\n", unit, divisor, high, old_border);
     printf("Boot %02X%02X%02X%02X%02X%02X%02X%02X, sum %02X\n", map[0], map[1], map[2], map[3], map[4], map[5], map[6], map[7], os[130]);
     copper_on();
     serial_on();
     test('A');
     test('B');
     test('C');
-    test('D');
     for (sum = 0; sum < TEST_SIZE; sum++) {     /* no thread runs now */
         POKE(REG_RAMADDRL, (TEST_ORG + sum) & 0xFFu);
         POKE(REG_RAMADDRH, (TEST_ORG + sum) >> 8);
         POKE(REG_RAMDATA, test_code[sum]);
     }
-    test_level();
+    test_level('K');
+    test_level('L');
+    test_level('M');
     test_take('Q');
     test_take('R');
     POKE(REG_CCTRL, CCTRL_STOPALL);

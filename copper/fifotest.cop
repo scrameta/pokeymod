@@ -10,6 +10,7 @@ SIG_END = 0
 ; LEVEL, 16384 times, from the first byte on. Nothing takes bytes from the FIFO, so it can only grow by 1.
 log_level:
         WAITCLR LEVEL, $FF
+log_now:
         LDA  #64
         STA  R1
 @page:  LDA  #0
