@@ -41,7 +41,7 @@
 #define REG_RAMADDRL    0xD284U
 #define REG_RAMADDRH    0xD285U
 #define REG_RAMDATA     0xD286U
-#define REG_RAMDATAINC  0xD287U  /* write + auto-increment */
+#define REG_RAMDATAINC  0xD287U  /* the same, and the address steps */
 
 #define REG_CHANSEL     0xD288U  /* write channel number 1-4 */
 #define REG_ADDRL       0xD289U  /* sample start address lo (buffered) */

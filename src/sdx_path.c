@@ -12,12 +12,6 @@
 #include <string.h>
 #include "sdx_path.h"
 
-#ifdef __CC65__
-/* only needed before the patterns are loaded: see cfg/load.cfg */
-#pragma code-name("HIGHCODE")
-#pragma rodata-name("HIGHRO")
-#endif
-
 #define SDX_FLAG  (*(volatile uint8_t *)0x0700)
 
 void sdx_resolve_path(const char *filename, char *buf, uint8_t bufsize)

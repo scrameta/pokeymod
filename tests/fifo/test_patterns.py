@@ -47,15 +47,17 @@ class Banked(Atari):
         self.reads += 1; self.kept = bytes((i * 7 + self.reads * 13) & 255 for i in range(256)); ram[at:at + 256] = self.kept
 
 
-def case(name, patterns, fits=True, says='', **k):
-    data = make([600, 64], patterns)
+def case(name, patterns, fits=True, says='', samples=(600, 64), fifo=True, disk=disks.sparta, arg='D1:MUSIC>AGEND.MOD', **k):
+    """fifo: the FIFO loads the patterns, and not the DOS"""
+    data = make(samples, patterns)
     for option in ('/S ', ''):
-        a = Banked(XEX, LAB, disks.sparta(data), data, option + 'D1:MUSIC>AGEND.MOD', **k).run()
+        a = Banked(XEX, LAB, disk(data), data, option + arg, **k).run()
         assert ('<exit>' not in a.text or a.cpu.pc == 0x500) == fits, a.text
         assert says in a.text and ('Not enough' in a.text) != fits, a.text
         if a.banks:                                             # those not used are as they were
             assert all(a.bank[i][0x3FFF] in (i, a.bank[i][0x3FFF] if fits else i) for i in a.bank)
         if not fits: continue
+        assert ('Loading patterns' not in a.text) == (fifo and not option), a.text
         m = a.raw; mod = LAB['_mod']; n = m[mod + 79]           # mod.banks, then the two tables of 80
         assert n == (patterns + 3) // 4, n
         got = b''
@@ -64,7 +66,7 @@ def case(name, patterns, fits=True, says='', **k):
             got += bytes(m[at:at + 4096] if portb == 0xFF else a.under[at - 0xC000:][:4096] if not portb & 1
                          else a.bank[a.number(portb)][at - 0x4000:][:4096])
         assert got[:1024 * patterns] == data[1084:1084 + 1024 * patterns], 'other patterns'
-    print('%-52s ok: %s' % (name, a.text[a.text.index('Pattern RAM'):].split('\n')[0]), flush=True)
+    print('%-52s ok, %s: %s' % (name, 'FIFO' if fifo else 'DOS', a.text[a.text.index('Pattern RAM'):].split('\n')[0]), flush=True)
 
 
 CASES = {
@@ -74,6 +76,14 @@ CASES = {
     'none': lambda: case('25 patterns, 64K', 25, False),
     'bank': lambda: case('30 patterns, 128K, DOS in bank 0', 30, banks=4, dos=0, says='uses a RAM bank'),
     'last': lambda: case('60 patterns, 128K, DOS in bank 3', 60, banks=4, dos=3),
+    'tight': lambda: case('20 patterns, 128K, no sample RAM to spare', 20, banks=4, dos=0, samples=(62464 - 200,)),
+    'tight64': lambda: case('16 patterns, 64K, no sample RAM to spare', 16, samples=(62464 - 200,), fifo=False),
+    'folder': lambda: case('30 patterns, 128K, PC folder', 30, banks=4, disk=disks.Folder, arg='D1:X.MOD'),
+    'folder64': lambda: case('16 patterns, 64K, PC folder, no RAM to spare', 16, samples=(62464 - 200,), fifo=False,
+                             disk=disks.Folder, arg='D1:X.MOD'),
+    'errors': lambda: case('30 patterns, 128K, one bad answer in 9', 30, banks=4, fault=lambda n: 'checksum' if n % 9 == 0 else None),
+    'dies': lambda: case('30 patterns, 128K, the drive stops', 30, banks=4, fifo=False, fault=lambda n: n > 100 and 'nak'),
+    'one': lambda: case('1 pattern', 1),
     'both': lambda: case('64 patterns, 320K, DOS under the OS', 64, banks=16, dos='os'),
 }
 if __name__ == "__main__":

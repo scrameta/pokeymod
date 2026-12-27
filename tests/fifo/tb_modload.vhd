@@ -14,7 +14,7 @@ end entity;
 architecture sim of tb_modload is
   constant TCLK : time := 17.438 ns;
   signal clk, reset_n, en179 : std_logic := '0';
-  signal cpu_req, cpu_after, cpu_wn : std_logic := '0';
+  signal cpu_want, cpu_req, cpu_after, cpu_wn, sam_re : std_logic := '0';
   signal cpu_addr, cpu_d : std_logic_vector(7 downto 0) := (others => '0');
   signal cop_req, cop_we, cycle, request, wn : std_logic;
   signal cop_addr, cop_do, addr, wd, do, sam_do, pok_do : std_logic_vector(7 downto 0);
@@ -37,19 +37,22 @@ begin
     end if;
   end process;
 
+  -- as CPU_WAIT in pokeymax.vhd: no access to the sample RAM while it finishes a write
+  cpu_req <= cpu_want and not rbusy when cpu_addr(7 downto 1) = "1000011" else cpu_want;
   cycle <= cop_req and not cpu_req and not cpu_after;
   request <= cpu_req or cycle;
   addr <= cpu_addr when (cpu_req or cpu_after) = '1' else cop_addr;
   wd <= cpu_d when (cpu_req or cpu_after) = '1' else cop_do;
   wn <= cpu_wn when (cpu_req or cpu_after) = '1' else not cop_we;
   sam_we <= request and not wn when addr(7 downto 5) = "100" else '0';
+  sam_re <= cpu_req and wn when addr(7 downto 5) = "100" else '0';
   pok_we <= request and not wn when addr(7 downto 4) = "0000" else '0';
   pop <= request and wn when addr = x"0D" else '0';
   do <= pok_do when addr(7 downto 4) = "0000" else sam_do;
 
   s : entity work.sample_top generic map (enable_record => 0, enable_copper => 1)
     port map (CLK => clk, RESET_N => reset_n, ENABLE => half179, ENABLE_SCANLINE => scan, REQUEST => request,
-      WRITE_ENABLE => sam_we, ADDR => addr(4 downto 0), DI => wd, DO => sam_do, AUDIO0 => open, AUDIO1 => open,
+      WRITE_ENABLE => sam_we, READ_ENABLE => sam_re, ADDR => addr(4 downto 0), DI => wd, DO => sam_do, AUDIO0 => open, AUDIO1 => open,
       IRQ => open, AUDIO_IN0 => (others => '0'), AUDIO_IN1 => (others => '0'), AUDIO_IN2 => (others => '0'),
       AUDIO_IN3 => (others => '0'), RAM_ADDR => ra, RAM_WRITE_ENABLE => rwe, RAM_DATA => rq, RAM_BUSY => rbusy,
       RAM_WRITE_DATA => rd, INTBUS_REQUEST => cop_req, INTBUS_ACK => cycle, INTBUS_ADDR => cop_addr,
@@ -85,7 +88,8 @@ begin
   main : process
     procedure bus6502(a : natural; d : natural; wr : boolean) is begin
       cpu_addr <= std_logic_vector(to_unsigned(a, 8)); cpu_d <= std_logic_vector(to_unsigned(d, 8));
-      cpu_wn <= '0' when wr else '1'; cpu_req <= '1'; wait until rising_edge(clk); cpu_req <= '0';
+      cpu_wn <= '0' when wr else '1'; cpu_want <= '1';
+      wait until rising_edge(clk) and cpu_req = '1'; cpu_want <= '0';
       wait until rising_edge(clk);
     end procedure;
     -- (closer together than a 6502's, to keep the simulation short)
@@ -97,8 +101,8 @@ begin
     end procedure;
     procedure ext(a, d : natural) is begin
       cpu_addr <= x"80"; wait until rising_edge(clk); cpu_d <= std_logic_vector(to_unsigned(d, 8)); cpu_wn <= '0';
-      ext_addr <= std_logic_vector(to_unsigned(a, 3)); cpu_req <= '1'; cpu_addr <= x"81"; ext_we <= '1';
-      wait until rising_edge(clk); ext_we <= '0'; cpu_req <= '0'; ext_addr <= "111"; wait for 1 us;
+      ext_addr <= std_logic_vector(to_unsigned(a, 3)); cpu_want <= '1'; cpu_addr <= x"81"; ext_we <= '1';
+      wait until rising_edge(clk); ext_we <= '0'; cpu_want <= '0'; ext_addr <= "111"; wait for 1 us;
     end procedure;
     procedure ptr(a : natural) is begin poke(16#84#, a mod 256); poke(16#85#, a / 256); end procedure;
     procedure start(t, entry : natural; par : bytes) is variable v : natural; begin
@@ -111,7 +115,7 @@ begin
       loop peek(16#9A#, v); exit when v / m mod 2 = 1; assert now - t0 < 60 ms report "FAIL: no signal" severity failure; end loop;
       t := now - t0; poke(16#9A#, m);
     end procedure;
-    file f : text; variable l : line; variable v, n : natural; variable t, t0 : time;
+    file f : text; variable l : line; variable v, n, reads : natural; variable t, t0 : time;
     constant DEST : natural := 16#E07D#;        -- RAM pages that take 8 clocks to write, too
     variable bad : natural := 0;
     procedure upload(name : string; a : natural) is begin
@@ -157,7 +161,18 @@ begin
     go <= true; t0 := now;
     start(1, CV, (BUF0 mod 256, BUF0 / 256, 0, DEST mod 256, DEST / 256));
     wait_sig(8, t); report "ADPCM of 256 samples while a sector arrives: " & integer'image((now - t0) / 1 us) & " us";
-    if not sent then wait until sent; end if; t0 := now;
+    -- the 6502 copies the other buffer meanwhile (src/ram_to_bank.s), with different times between its reads
+    n := 0; reads := 0;
+    while not sent loop
+      ptr(BUF0);
+      for i in 0 to 255 loop
+        peek(16#87#, v); reads := reads + 1; if v /= sec(i) then n := n + 1; end if;
+        for k in 1 to (reads + reads / 256) mod 7 loop wait until rising_edge(clk); end loop;
+      end loop;
+    end loop;
+    t0 := now;
+    if n > 0 then report "FAIL: " & integer'image(n) & " wrong reads of RAMDATAINC" severity error; bad := bad + 1;
+    else report "RAMDATAINC: " & integer'image(reads) & " reads right while a sector arrives"; end if;
     wait_sig(1, t); report "the sector is ready " & integer'image((now - t0) / 1 us) & " us after its last bit";
     peek(16#9A#, v); if v /= 4 then report "FAIL: signals " & integer'image(v) severity error; bad := bad + 1; end if;
     peek(16#99#, v); if v /= 0 then report "FAIL: a thread stopped with an error" severity error; bad := bad + 1; end if;

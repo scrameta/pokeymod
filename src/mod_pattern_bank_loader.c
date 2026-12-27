@@ -17,6 +17,7 @@ static PIADef PIA;
 #include "memcpy_banked.h"
 #include "mod_pattern_bank_loader.h"
 #include "ram_check.h"
+#include "pokeymax.h"
 
 #pragma bss-name(push, "LOWBSS")
 uint8_t pattern_buffer[PATTERN_BUFFER];
@@ -39,6 +40,7 @@ void patterns_before_dos(void)
 #endif
 
 static uint8_t slots;
+static uint8_t ram_changed;         /* there are patterns in it already: its checksums say nothing any more */
 
 /* One more 4K for patterns */
 static void add_slot(uint8_t portb, uint16_t addr)
@@ -56,9 +58,9 @@ uint8_t find_pattern_ram(void)
     uint8_t i, j;
     uint8_t dos_ram = 0;
 
-    slots = 0;
     mod.banks = mod.pattern_data_size>>12;
     if (mod.pattern_data_size&0x0fff) mod.banks+=1;
+    slots = 0;
 
 #ifdef __CC65__
     {
@@ -66,8 +68,10 @@ uint8_t find_pattern_ram(void)
         for (i = 0; i < 3u; i++) add_slot(0xFF, main_ram + ((uint16_t)i << 12));
     }
 
-    ram_find();
-    ram_scan();
+    if (!ram_changed) {                         /* or else the last look still holds */
+        ram_find();
+        ram_scan();
+    }
     for (i = 0; i < RAM_PARTS; i++) {
         if (!ram_there[i]) continue;
         if (ram_sums[i] != first_sums[i]) {     /* the DOS has written there */
@@ -101,26 +105,53 @@ uint8_t find_pattern_ram(void)
     return 0;
 }
 
-uint16_t pattern_sum;
-uint8_t  pattern_sum_known;
+uint16_t pattern_stage;
+uint8_t  patterns_staged;
 
-void pattern_sum_add(const uint8_t *data, uint16_t n)
+#ifdef __CC65__
+uint8_t patterns_by_fifo(uint32_t spare)
 {
-    while (n--) pattern_sum += *data++;
+    uint8_t n = mod.banks < 3u ? mod.banks : 3u;    /* 4K parts in main RAM */
+
+    pattern_stage = 0u - ((uint16_t)n << 12);       /* the end of sample RAM */
+    if (spare < ((uint16_t)n << 12)) {
+        if (mod.banks + 3u > slots) return 0;
+        slots -= 3u;
+        memmove(mod.pattern_portb, mod.pattern_portb + 3, slots);
+        memmove(mod.pattern_bank_addr, mod.pattern_bank_addr + 3, slots * 2u);
+    }
+    ram_changed = 1;
+    return 1;
 }
+
+/* This overwrites the code in HIGH. */
+static void patterns_from_stage(void)
+{
+    uint8_t i, page;
+    POKE(REG_RAMADDRL, 0);
+    POKE(REG_RAMADDRH, pattern_stage >> 8);
+    for (i = 0; i < mod.banks && mod.pattern_portb[i] == 0xFFu; i++) {
+        for (page = 0; page < 16u; page++) ram_to_bank(mod.pattern_bank_addr[i] + ((uint16_t)page << 8), 0, 0xFF);
+    }
+}
+#endif
 
 uint8_t load_patterns_to_banks(void)
 {
     uint8_t *to;
-    uint16_t right_sum = pattern_sum;
     uint8_t i;
     uint8_t f_ok;
     uint32_t pattern_data_pos;
 
+#ifdef __CC65__
+    if (patterns_staged) {
+        patterns_from_stage();
+        return 0;
+    }
+#endif
     if (find_pattern_ram()) return 1;
 
     // Load the pattern data
-    pattern_sum = 0;
     f_ok = cio_open(mod.filename)==0;
     pattern_data_pos = 0;
     printf("Loading patterns\nsize %ld into %d banks\n",mod.pattern_data_size,mod.banks);
@@ -146,12 +177,10 @@ uint8_t load_patterns_to_banks(void)
             {
                 to = (uint8_t *)(mod.pattern_bank_addr[i]+(uint16_t)(pattern_data_pos&0x0fff));
                 cio_read(to,1024);
-                if (pattern_sum_known) pattern_sum_add(to,1024);
             }
             else
             {
                 cio_read(pattern_buffer,1024);
-                if (pattern_sum_known) pattern_sum_add(pattern_buffer,1024);
                 memcpy_banked((uint8_t *)(mod.pattern_bank_addr[i] + (uint16_t)(pattern_data_pos&0x0fff)), pattern_buffer, 1024, mod.pattern_portb[i],PIA.portb,0x40);
             }
 	    pattern_data_pos+=1024;
@@ -159,11 +188,6 @@ uint8_t load_patterns_to_banks(void)
         printf("%8ld/%8ld",pattern_data_pos,mod.pattern_data_size);
 
         cio_close();
-        if (pattern_sum_known && pattern_sum != right_sum)
-        {
-            printf("\nThe DOS read other patterns: use /S\nfor this PC folder.\n");
-            return 1;
-        }
     }
     return !f_ok;
 }

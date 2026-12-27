@@ -119,9 +119,10 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     uint8_t  had_status_output;
 
     uint32_t sample_data_offset;
+    uint32_t total_stored_bytes;
 
     memset(&mod, 0, sizeof(mod));
-    pattern_sum_known = 0;
+    patterns_staged = 0;
 
     strncpy(mod.filename, filename, 64);
 
@@ -424,6 +425,7 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
                (unsigned long)pbytes);
         {
             uint32_t total = abytes + pbytes;
+            total_stored_bytes = total;
             if (total > ram_size)
                 printf("OVER by %lub!\n",
                        (unsigned long)(total-ram_size));
@@ -435,18 +437,13 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     sample_data_offset = mod.pattern_data_offset
                        + mod.pattern_data_size;
     if (fifo) {
-        /* fifo_open() has read 256 bytes from the start of the patterns */
-        if (fifo_in_folder) {
-            /* the DOS may lose its place in the file, so its patterns are checked with this sum */
-            uint8_t pages = (uint8_t)(mod.pattern_data_size >> 8);
-            pattern_sum = 0;
-            for (;;) {
-                pattern_sum_add(sector_buf, 256);
-                if (--pages == 0u) break;
-                if (fifo_read(sector_buf, 0)) goto fifo_failed;
-            }
-            pattern_sum_known = 1;
-        } else if (fifo_skip(mod.pattern_data_size - 256u)) goto fifo_failed;
+        /* 64: an odd length can take a byte more */
+        if (ram_size >= total_stored_bytes + 64u && patterns_by_fifo(ram_size - total_stored_bytes - 64u)) {
+            printf("Loading %u patterns\n", (unsigned)mod.num_patterns);
+            if (fifo_patterns(sector_buf, pattern_stage)) goto fifo_failed;
+            patterns_staged = 1;
+        /* The DOS will load them. In a PC folder it may have lost its place by then, so there it loads all. */
+        } else if (fifo_in_folder || fifo_skip(mod.pattern_data_size - 256u)) goto fifo_failed;
     } else {
         cio_seek(mod.filename, sample_data_offset, SEEK_SET, &mod.pattern_bookmark);
     }
@@ -695,7 +692,7 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     {
         uint8_t  hz = (PEEK(REG_PAL) & 0x0Eu) ? 60u : 50u;
         uint16_t t = (uint16_t)((frames() - start_frame) * 10u / hz);
-        printf("Samples loaded in %u.%u s\n", (unsigned)(t / 10u), (unsigned)(t % 10u));
+        printf("%s loaded in %u.%u s\n", patterns_staged ? "Samples, patterns" : "Samples", (unsigned)(t / 10u), (unsigned)(t % 10u));
     }
 
     mod.order_pos     = 0;
