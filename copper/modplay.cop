@@ -11,6 +11,8 @@
 ; to two bytes of silence. So there are no sample interrupts, and nobody has to remember the other channels'
 ; DMA bits.
 ;
+; It needs SPLIT and MUL, which the copper has from spec v0.13 on.
+;
 ; Threads 0-3 start at "play" with base $80, and these registers (the 6502 writes them into the context area):
 ; ROWP = 0, 4, 8, 12; the period and the target 428; the rest 0.
 
@@ -73,7 +75,7 @@ play:   JNZ  later, COUNT
         LDA  S0
         STA  S2
         LDT  rows, ROWP
-        CALL split
+        CALL nibbles
         JZ   @low, S0           ; ACC = 0
         LDA  #16
 @low:   ADD  S2
@@ -224,7 +226,7 @@ extend: LDA  S0
 arpeggio:
         LDT  rows + 3, ROWP
         JZ   out
-        CALL split
+        CALL nibbles
         LDA  COUNT
 @mod:   SUB  #3
         JNC  @mod
@@ -273,31 +275,16 @@ slide_down:
         JUMP out
 
 vibrato:
-        CALL vplace             ; S1:S0 = sine * depth
+        CALL vplace
         SUB  #32
         JNC  @half
         ADD  #32
 @half:  LDT  sine
-        STA  S2
-        LDA  #0
-        STA  S0
         STA  S1
-        JZ   @scale, VDEPTH
-        STA  S3
-@add:   LDA  S0
-        ADD  S2
-        STA  S0
-        JNC  @lo
-        INC  S1
-@lo:    DJNZ @add, S3
-@scale: LDA  S1                 ; / 128
-        ADD  S1
-        STA  S1
-        LDA  S0
-        SUB  #128
-        JC   @sign
-        INC  S1
-@sign:  CALL vplace             ; the first half of the wave makes the period longer, the second shorter
+        LDA  VDEPTH
+        ADD  VDEPTH
+        MUL  S1                 ; S1 = sine * depth / 128
+        CALL vplace             ; the first half of the wave makes the period longer, the second shorter
         SUB  #32
         LDA  S1
         JNC  @minus
@@ -432,24 +419,17 @@ frame:  LDA  ROWP
 
 ; ACC != 0: there is a note in this row. S1 = its period's high byte
 note:   LDT  rows, ROWP
-        CALL split
+        CALL nibbles
         JNZ  @yes
         LDT  rows + 1, ROWP
 @yes:   RET
 
 param:  LDT  rows + 3, ROWP     ; S0, S1 = the effect's x and y. ACC = S1
-        JUMP split
+        JUMP nibbles
 effect: LDT  rows + 2, ROWP     ; S1 = the effect, S0 = the sample's low bits. ACC = S1
-split:  STA  S1                 ; S0 = ACC / 16, S1 = ACC mod 16. ACC = S1
-        LDA  #0
-        STA  S0
-@next:  LDA  S1
-        SUB  #16
-        JC   @done
+nibbles:
+        SPLIT S0                ; S0 = ACC / 16, S1 = ACC mod 16. ACC = S1
         STA  S1
-        INC  S0
-        JUMP @next
-@done:  LDA  S1
         RET
 
 swap:   LDA  PLO                ; the period and the target change places
@@ -481,40 +461,13 @@ finetune:
 
 ; S1:S0 = period * ACC / 256
 multiply:
-        STA  S3
-        LDA  #0
         STA  S0
         STA  S1
-        STA  S2
-        CALL @bits4
-@bits4: CALL @bits2
-@bits2: CALL @bit
-@bit:   LDA  S1                 ; S1:S0:S2 = 2 * S1:S0:S2
-        ADD  S1
-        STA  S1
-        LDA  S0
+        LDA  PLO
+        MUL  S0                 ; S0 = the high byte of PLO * ACC
+        LDA  PHI
+        MUL  S1                 ; S1:ACC = PHI * ACC
         ADD  S0
-        STA  S0
-        JNC  @frac
-        INC  S1
-@frac:  LDA  S2
-        ADD  S2
-        STA  S2
-        JNC  @more
-        INC  S0
-@more:  LDA  S3                 ; and + period if the multiplier's next bit is 1
-        ADD  S3
-        STA  S3
-        JNC  @done
-        LDA  S2
-        ADD  PLO
-        STA  S2
-        JNC  @mid
-        INC  S0
-        JNZ  @mid, S0
-        INC  S1
-@mid:   LDA  S0
-        ADD  PHI
         STA  S0
         JNC  @done
         INC  S1
