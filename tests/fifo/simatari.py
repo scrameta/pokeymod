@@ -15,7 +15,7 @@ COPPER_INSTR = 31e-6 / 96
 
 
 class Atari:
-    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, stray=(), drive=1, sdx_device=None, sio_errors=0, drain=0):
+    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, stray=(), drive=1, sdx_device=None, sio_errors=0, drain=0, pbi=False):
         self.m = m = ObservableMemory(); self.cpu = c = MPU(memory=m)
         self.disk, self.data, self.divisor, self.fault, self.latency, self.sdx = disk, data, divisor, fault, latency, sdx
         # AspeQt's and RespeQt's speed: it changes after two command frames that they can't read, and a read
@@ -28,6 +28,7 @@ class Atari:
         self.cop.on_read[0x0B] = self.level; self.cop.on_read[0x0D] = self.serin
         self.slice_start = None; self.ptr = 0; self.cop.write = self.cop_write; self.ctime = 0.0; self.sigs = []; self.sig = 0
         self.par = []; self.reg = {}; self.base = 0; self.tick_at = None
+        self.pbi = pbi                                  # the drive is a hard disk on the parallel bus
         self.drain = drain; self.deaf_until = 0.0; self.missed = 0     # like RespeQt: a COMMAND that starts this soon after an answer isn't seen
         # POKEY
         self.fifo = []; self.arrive = 0; self.border = self.default = 0x10; self.sioctl = 0; self.config = False
@@ -185,6 +186,7 @@ class Atari:
         return s
 
     def answer(self, f):
+        assert not self.pbi, 'a command on the serial bus for a hard disk'
         self.commands += 1
         assert self.checksum(f[:4]) == f[4] and f[1] == 0x52
         if f[0] != 0x30 + self.drive or self.reg[4] not in (0x28, self.divisor if not self.only_slow else 0x28): return
@@ -239,7 +241,8 @@ class Atari:
 
     def sio(self):
         m = self.m; buf = m[0x304] | m[0x305] << 8; cmd = m[0x302]; m[0x303] = 1
-        self.extra += 0.02; self.fast = False
+        self.extra += 0.0004 if self.pbi else 0.02; self.fast = False
+        if self.pbi and cmd != 0x53: m[0x303] = 139; return
         if self.sio_errors: self.sio_errors -= 1; m[0x303] = 138; return
         if cmd == 0x53: d = [0x20 if self.disk.dd else 0, 255, 224, 0]
         elif cmd == 0x3F: d = [self.divisor]

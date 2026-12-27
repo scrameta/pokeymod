@@ -104,6 +104,7 @@ CASES = {
     'stray': lambda: case('a stray byte before ACK and COMPLETE', disks.sparta(SMALL), SMALL, stray=(0x20, 0xFF)),
     'status': lambda: case('the first two status commands fail', disks.sparta(SMALL), SMALL, sio_errors=2),
     'nostatus': lambda: case('no answer to status', disks.sparta(SMALL), SMALL, use=False, sio_errors=99),
+    'harddisk': lambda: case('hard disk on the parallel bus', disks.sparta(SMALL), SMALL, use=False, pbi=True),
     'slow': lambda: case('drive at divisor 8', disks.sparta(SMALL), SMALL, divisor=8),
     'div2': lambda: case('drive at divisor 2', disks.sparta(MOD), MOD, divisor=2),
     'div3': lambda: case('drive at divisor 3', disks.sparta(MOD), MOD, divisor=3),

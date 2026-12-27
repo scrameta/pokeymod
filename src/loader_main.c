@@ -93,18 +93,22 @@ int main(int argc, char *argv[])
     {
         uint8_t *iocb = (uint8_t *)0x0350;
         uint8_t dummy[256];
+        uint8_t i;
         /* NOTE current position */
         iocb[2] = 0x26;
         __asm__("ldx #$10");
         __asm__("jsr $E456");
-        /* Read a full sector to force buffer reload */
-        iocb[2] = 0x07;
-        iocb[4] = (uint8_t)((uint16_t)dummy & 0xFF);
-        iocb[5] = (uint8_t)((uint16_t)dummy >> 8);
-        iocb[8] = 0;    /* 256 bytes (low=0, high=1) */
-        iocb[9] = 1;
-        __asm__("ldx #$10");
-        __asm__("jsr $E456");
+        /* Read past the end of the sector to force buffer reload. A hard disk's sectors have 512 bytes, so
+         * one read of 256 can stay in the same one. */
+        for (i = 0; i < 4u; i++) {
+            iocb[2] = 0x07;
+            iocb[4] = (uint8_t)((uint16_t)dummy & 0xFF);
+            iocb[5] = (uint8_t)((uint16_t)dummy >> 8);
+            iocb[8] = 0;    /* 256 bytes (low=0, high=1) */
+            iocb[9] = 1;
+            __asm__("ldx #$10");
+            __asm__("jsr $E456");
+        }
         /* POINT back */
         iocb[2] = 0x25;
         __asm__("ldx #$10");

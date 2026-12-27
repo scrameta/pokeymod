@@ -794,6 +794,7 @@ static const char *explain(void)
 
 const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t *check, uint16_t len)
 {
+    uint8_t t;
     is_open = 0;
     fifo_in_folder = 0;
     if (!has_fifo()) return "core without FIFO or copper";
@@ -813,6 +814,15 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
             return reason;
         }
         pause_frames(28);               /* RespeQt can still be at another speed */
+    }
+    /* A hard disk on the parallel bus, such as an IDE Plus, answers the same call, but at once. A serial drive
+     * needs more than 1 ms, as COMMAND alone takes most of that. */
+    while (PEEK(VCOUNT) != 0u) { }
+    t = PEEK(RTCLOK);
+    os_command(0x53, 4, 0);
+    if (PEEK(VCOUNT) < 8u && PEEK(RTCLOK) == t && DCB[3] == 1u) {
+        sprintf(reason, "D%u: isn't a serial drive", unit);
+        return reason;
     }
     dd = (map[0] & 0x20u) != 0u;
     divisor = 0x28;
@@ -875,9 +885,6 @@ no_file:
 no_answer:
     explain_read(reason);
     fifo_close();
-    os_command(0x52, 128, 1);
-    sprintf(reason + strlen(reason), "\n(the OS gets status %u, first bytes\n%02X %02X %02X %02X %02X %02X %02X %02X)", DCB[3],
-            map[0], map[1], map[2], map[3], map[4], map[5], map[6], map[7]);
     return reason;
 }
 
