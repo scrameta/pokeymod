@@ -18,11 +18,10 @@
 
 static void usage(void)
 {
-    printf("Usage: modplay.xex [/N] [/T] [/S] [/F] [/W]\n       [modfile]\n");
+    printf("Usage: modplay.xex [/N] [/T] [/S] [/W] [modfile]\n");
     printf("  /N  legacy NTSC speed-only tempo\n");
     printf("  /T  POKEY timer IRQ tick timing\n");
     printf("  /S  plain SIO, without FIFO and copper\n");
-    printf("  /F  FIFO for a PC folder, too (a test)\n");
     printf("  /W  wait for a key after loading\n");
     printf("  /?  show this help\n");
 }
@@ -58,8 +57,6 @@ int main(int argc, char *argv[])
             mod_set_timer_timing(1u);
         } else if (is_option(argv[i], 'S')) {
             mod_set_fifo_loading(0u);
-        } else if (is_option(argv[i], 'F')) {
-            fifo_folders = 1u;
         } else if (is_option(argv[i], 'W')) {
             wait_key = 1u;
         } else if (argv[i][0] == '/' && argv[i][1] == '?' && argv[i][2] == '\0') {

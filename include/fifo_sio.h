@@ -27,10 +27,7 @@ uint16_t fifo_ram_base(void);
 /* The POKEY divisor in use: 0 = 127 kbps */
 uint8_t fifo_divisor(void);
 
-/* 1: also try PC folders that AspeQt or RespeQt show as a disk (/F). Set it before mod_load(). */
-extern uint8_t fifo_folders;
-
-/* The file is in such a folder. If fifo_open() fails then, the DOS has lost its place in the file. */
+/* The file is in a PC folder that AspeQt or RespeQt shows as a disk. If fifo_open() fails then, the DOS has lost its place in the file. */
 extern uint8_t fifo_in_folder;
 
 /* n bytes (0: 256) into the Atari's memory. Returns 0 if all is well. */

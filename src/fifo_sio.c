@@ -26,7 +26,7 @@
 
 /* not in HIGHBSS: that one isn't set to 0, and it is almost full */
 #pragma bss-name(push, "BSS")
-uint8_t fifo_folders, fifo_in_folder;
+uint8_t fifo_in_folder;
 static char full[128];              /* find_file()'s path */
 static char reason[170];            /* why the FIFO can't be used */
 #pragma bss-name(pop)
@@ -850,12 +850,9 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
         ram_read(buffers[1], map, 128);
         /* A PC folder that AspeQt or RespeQt shows as a disk: nothing is in use, though there are files. It
          * keeps one place in each file, and gives the data there for almost any sector number. So the
-         * DOS, which reads the patterns later, can lose its place if the copper reads the file. */
+         * DOS, which reads the patterns later, can lose its place when the copper reads the file: mod_loader.c
+         * keeps a sum of the patterns, to check them. */
         if (map[3] == 0u && map[4] == 0u && map[10] == 0x7Fu && map[11] == 0xFFu) {
-            if (!fifo_folders) {
-                fifo_close();
-                return "D: is a PC folder,\nuse a disk image (ATR), or try /F";
-            }
             fifo_in_folder = 1;
             if (go_on_in_folder(bm, check, len)) goto no_file;
             tries = 10;

@@ -161,7 +161,7 @@ uint8_t load_patterns_to_banks(void)
         cio_close();
         if (pattern_sum_known && pattern_sum != right_sum)
         {
-            printf("\nThe DOS read other patterns: this PC\nfolder needs loading without /F.\n");
+            printf("\nThe DOS read other patterns: use /S\nfor this PC folder.\n");
             return 1;
         }
     }
