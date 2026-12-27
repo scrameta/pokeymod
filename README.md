@@ -47,8 +47,8 @@ turns the sector before into PCM, averaged PCM or ADPCM in sample RAM at the sam
 command frames, finds the next sector and shows the progress.
 
 - It reads the sectors itself, past the DOS, at the speed the drive asks for (SIO command `$3F`; divisor 0
-  is 127 kbps). It finds the file on SpartaDOS disks with 128 or 256-byte sectors, and through NOTE on
-  DOS 2 and MyDOS disks. It compares the first 256 pattern bytes with what the DOS reads before it goes on.
+  is 127 kbps). It finds the file on SpartaDOS disks with 128 or 256-byte sectors, and on DOS 2 and
+  MyDOS disks (through NOTE when another DOS than SpartaDOS runs). It compares the first 256 pattern bytes with what the DOS reads before it goes on.
 - In every other case (another core, PCLink, a hard disk, 512-byte sectors, read errors), the CIO loader
   loads the samples as before, and the reason is on the screen.
 - The first 2 KB of sample RAM are for the copper: its context area, the program and two sector buffers.

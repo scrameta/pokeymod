@@ -37,13 +37,15 @@ def sparta(data, dd=True, path=('MUSIC', 'AGEND.MOD'), scatter=True):
         e += [entry(0x10, 9, 1, name), entry(0x28 if status == 8 else 8, 9, 1, name)]   # deleted; the other kind
         e += [entry(status, m, size, name)]
         c = b''.join(e); size = len(c) + 23
-        m = store(entry(0x28, 0, size, 'MAIN') + c); status = 0x28
+        child, m = (m if level else None), store(entry(0x28, 0, size, 'MAIN') + c); status = 0x28
+        if child:                                   # the directory below points back to this one
+            first = int.from_bytes(d.s[child][4:6], 'little'); d.s[first][1:3] = m.to_bytes(2, 'little')
     b[9:11] = m.to_bytes(2, 'little'); d.note = None
     return d
 
 
-def dos2(data, dd=False, mydos=False):
-    """a DOS 2 or MyDOS disk; note(pos) is what NOTE gives"""
+def dos2(data, dd=False, mydos=False, path=('X.MOD',), sdx=False):
+    """a DOS 2 or MyDOS disk; note(pos) is what NOTE gives (SpartaDOS X gives the position, so None there)"""
     d = Disk(dd, 2000 if mydos else 720); pay = d.ss - 3
     free = [i for i in range(4, d.n + 1) if not 360 <= i <= 368]
     if mydos: free = free[900:] ; random.shuffle(free)
@@ -53,5 +55,16 @@ def dos2(data, dd=False, mydos=False):
         c = data[i * pay:(i + 1) * pay]; nx = nums[i + 1] if i + 1 < len(nums) else 0
         d.s[k][:len(c)] = c
         d.s[k][pay:] = bytes([nx >> 8 if mydos else 5 << 2 | nx >> 8, nx & 255, len(c)])
+    def entry(flag, start, name):
+        n, _, x = name.partition('.')
+        return bytes([flag, 1, 0]) + start.to_bytes(2, 'little') + n.ljust(8).encode() + x.ljust(3).encode()
+    here = 361
+    for i, name in enumerate(path):
+        last = i + 1 == len(path); start = nums[0] if last else 800 + 8 * i
+        e = [entry(0x42, 9, 'OTHER%d.TXT' % k) for k in range(9)] + [entry(0x80, 9, name), entry(0x10 if last else 0x42, 9, name)]
+        e += [entry((0x46 if mydos else 0x42) if last else 0x10, start, name)]
+        for k, x in enumerate(e): d.s[here + k // 8][k % 8 * 16:k % 8 * 16 + 16] = x
+        here = start
+    if sdx: d.note = None; return d
     d.note = lambda pos: (nums[pos // pay] & 255, nums[pos // pay] >> 8, pos % pay)
     return d

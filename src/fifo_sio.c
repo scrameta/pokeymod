@@ -10,6 +10,7 @@
  */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <6502.h>
 #include "pokeymax.h"
@@ -82,11 +83,20 @@ static uint16_t next_sector;        /* the one after the last one ordered, 0 = n
 static uint8_t  cur;                /* the buffer with the bytes at the current position */
 static uint16_t offset, avail;      /* in that buffer */
 static uint32_t position;
+static uint16_t root;               /* the main directory: its sector map, or its first sector */
 static uint16_t first_map;
 static uint16_t map_index;
 static uint8_t  map[256];
 static uint8_t  entry[DIR_ENTRY];
-static char     name[11];
+static char     name[11];           /* the part of the path that is looked up; '?' = any character */
+
+/* why it can't be used */
+static uint8_t  problem;
+#define PROBLEM_NAME    1u          /* name[] isn't there */
+#define PROBLEM_BYTES   2u          /* other bytes than the DOS reads */
+#define PROBLEM_READ    3u          /* rx_sector can't be read */
+#define PROBLEM_LINK    4u          /* rx_sector isn't part of the file */
+static char     reason[100];
 
 /* the conversion */
 static uint8_t  cv_busy, cv_shift, cv_adpcm;
@@ -335,7 +345,10 @@ static uint8_t rx_finish(void)
         }
         while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
         POKE(REG_CKILL, 1);
-        if (--n == 0u) return 1;
+        if (--n == 0u) {
+            problem = PROBLEM_READ;
+            return 1;
+        }
         pause_frames(10);               /* let the rest of a bad answer pass */
         order();
     }
@@ -403,7 +416,10 @@ static uint8_t advance(void)
             next_sector = ((uint16_t)(link[0] & 3u) << 8) | link[1];
             link[0] >>= 2;
             if (file_number == 0xFFu) file_number = link[0];
-            if (link[0] != file_number) return 1;   /* this isn't our file any more */
+            if (link[0] != file_number) {           /* this isn't our file any more */
+                problem = PROBLEM_LINK;
+                return 1;
+            }
         }
         if (!dd) link[2] &= 0x7Fu;
         if (link[2] > (uint8_t)avail) return 1;
@@ -468,76 +484,140 @@ static uint8_t is_separator(char c)
 /* The next part of a path as 11 characters in name[]. Returns what is behind it, or 0. */
 static const char *next_name(const char *p)
 {
-    uint8_t i = 0;
+    uint8_t i = 0, end = 8;
     char c;
     memset(name, ' ', 11);
-    if (is_separator(*p)) ++p;
+    while (is_separator(*p)) ++p;
+    if (p[0] == '.' && p[1] == '.') {               /* the folder above */
+        name[0] = name[1] = '.';
+        return p + 2;
+    }
     for (;; ++p) {
         c = *p;
         if (c == '\0' || is_separator(c)) break;
         if (c == '.') {
-            if (i == 0u || i > 8u) return 0;
             i = 8;
-            continue;
+            end = 11;
+        } else if (c == '*') {
+            while (i < end) name[i++] = '?';
+        } else {
+            if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+            if (i < end) name[i++] = c;
         }
-        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-        if (i >= 11u || c == '*' || c == '?' || c == '<') return 0;
-        name[i++] = c;
     }
-    return i ? p : 0;
+    while (is_separator(*p)) ++p;
+    return p;
 }
 
-/* Follow a path from the directory whose sector map is at dir, and open the file. */
-static uint8_t open_path(uint16_t dir, const char *path)
+static uint8_t is_name(const uint8_t *p)
+{
+    uint8_t i;
+    for (i = 0; i < 11u; i++) {
+        if (name[i] != '?' && name[i] != p[i]) return 0;
+    }
+    return 1;
+}
+
+/* SpartaDOS: look for name[] in the directory whose sector map is at dir. 0 = not there */
+static uint16_t find_sparta(uint16_t dir, uint8_t is_dir)
 {
     uint32_t size, at;
-    uint8_t  want;
 
-    while (is_separator(*path) || *path) {
-        path = next_name(path);
-        if (!path) return 1;
-        want = *path ? 0x28u : 0x08u;               /* a directory unless it's the last one */
-        if (open_map(dir) || read_bytes(entry, DIR_ENTRY)) return 1;
-        size = entry[3] | ((uint16_t)entry[4] << 8) | ((uint32_t)entry[5] << 16);
-        for (at = DIR_ENTRY; ; at += DIR_ENTRY) {
-            if (at >= size || read_bytes(entry, DIR_ENTRY) || entry[0] == 0u) return 1;
-            if ((entry[0] & 0x38u) == want && memcmp(entry + 6, name, 11) == 0) break;
+    if (open_map(dir) || read_bytes(entry, DIR_ENTRY)) return 0;
+    if (name[0] == '.') return entry[1] | ((uint16_t)entry[2] << 8);
+    size = entry[3] | ((uint16_t)entry[4] << 8) | ((uint32_t)entry[5] << 16);
+    for (at = DIR_ENTRY; at < size; at += DIR_ENTRY) {
+        if (read_bytes(entry, DIR_ENTRY) || entry[0] == 0u) return 0;
+        /* in use, not deleted, and a directory or not */
+        if ((entry[0] & 0x38u) == (is_dir ? 0x28u : 0x08u) && is_name(entry + 6)) {
+            return entry[1] | ((uint16_t)entry[2] << 8);
         }
-        dir = entry[1] | ((uint16_t)entry[2] << 8);
     }
-    return open_map(dir);
+    return 0;
+}
+
+/* DOS 2 and MyDOS: the same, in the 8 sectors from dir on. Gives the first sector. */
+static uint16_t find_dos2(uint16_t dir, uint8_t is_dir)
+{
+    uint8_t sector, i;
+
+    for (sector = 0; sector < 8u; sector++) {
+        rx_drop();
+        rx_start(dir + sector, cur ^ 1u);
+        if (rx_finish()) return 0;
+        for (i = 0; i < 128u; i += 16u) {
+            ram_read(buffers[rx_buffer] + i, entry, 16);
+            if (entry[0] == 0u) return 0;
+            /* $80 deleted, $40 a file, $10 a MyDOS directory */
+            if ((entry[0] & 0xD0u) == (is_dir ? 0x10u : 0x40u) && is_name(entry + 5)) {
+                long_links = entry[0] & 0x04u;      /* MyDOS: no file number in the links */
+                return entry[3] | ((uint16_t)entry[4] << 8);
+            }
+        }
+    }
+    return 0;
+}
+
+/* Follow a path from the directory at dir, and open the file. */
+static uint8_t open_path(uint16_t dir, const char *path)
+{
+    problem = 0;
+    do {
+        path = next_name(path);
+        dir = spartados ? find_sparta(dir, *path) : find_dos2(dir, *path);
+        if (dir == 0u) {
+            if (!problem) problem = PROBLEM_NAME;
+            return 1;
+        }
+    } while (*path);
+    if (spartados) return open_map(dir);
+    file_number = 0xFF;
+    next_sector = dir;
+    avail = 0;
+    position = 0;
+    return 0;
 }
 
 static uint8_t same_bytes(const uint8_t *check, uint16_t len)
 {
     uint8_t b;
     while (len--) {
-        if (read_bytes(&b, 1) || b != *check++) return 0;
+        if (read_bytes(&b, 1)) return 0;
+        if (b != *check++) {
+            problem = PROBLEM_BYTES;
+            return 0;
+        }
     }
     return 1;
 }
 
-/* Open the file. The sector numbers come from the disk itself, so the bytes are compared with
- * what the DOS reads before anything is loaded. */
+/* Open the file at path, and go to the position of bm. The sector numbers come from the disk itself,
+ * so the bytes are compared with what the DOS reads before anything is loaded. */
+static uint8_t try_path(const char *path, const CioBookmark *bm, const uint8_t *check, uint16_t len)
+{
+    return open_path(root, path)
+           || (spartados ? seek_map(bm->byte_pos) : fifo_skip(bm->byte_pos))
+           || !same_bytes(check, len);
+}
+
 static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t *check, uint16_t len)
 {
-    uint16_t root;
+    static char full[128];
 
-    if (spartados) {
-        root = map[9] | ((uint16_t)map[10] << 8);
-        if (PEEK(SDX_FLAG) == 'S' && (PEEK(SDX_DEVICE) & 0x0Fu) == unit
-            && !is_separator(*path) && *SDX_PATH) {
+    if (PEEK(SDX_FLAG) == 'S') {
+        if ((PEEK(SDX_DEVICE) & 0x0Fu) == unit && !is_separator(*path) && *SDX_PATH
+            && strlen(SDX_PATH) + strlen(path) < sizeof(full) - 1u) {
             /* relative to the current directory */
-            static char full[128];
-            if (strlen(SDX_PATH) + strlen(path) < sizeof(full) - 1u) {
-                strcpy(full, SDX_PATH);
-                strcat(full, ">");
-                strcat(full, path);
-                if (open_path(root, full) == 0u && seek_map(bm->byte_pos) == 0u && same_bytes(check, len)) return 0;
-            }
+            strcpy(full, SDX_PATH);
+            strcat(full, ">");
+            strcat(full, path);
+            if (try_path(full, bm, check, len) == 0u) return 0;
+            if (problem == PROBLEM_READ) return 1;
         }
-        return open_path(root, path) || seek_map(bm->byte_pos) || !same_bytes(check, len);
+        return try_path(path, bm, check, len);
     }
+
+    if (spartados) return try_path(path, bm, check, len);
 
     /* DOS 2 and MyDOS: NOTE gave the sector and the byte in it */
     file_number = 0xFF;
@@ -547,6 +627,27 @@ static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t 
     avail -= offset;
     position = bm->byte_pos;
     return !same_bytes(check, len);
+}
+
+/* A message for the last problem */
+static const char *explain(void)
+{
+    uint8_t n = sprintf(reason, "%s disk,\n", spartados ? "SpartaDOS" : "DOS 2 or MyDOS");
+    char   *to = reason + n;
+    switch (problem) {
+    case PROBLEM_NAME:
+        sprintf(to, "no \"%.11s\" in its folder", name);
+        break;
+    case PROBLEM_BYTES:
+        sprintf(to, "the file has other bytes (sector %u)", rx_sector);
+        break;
+    case PROBLEM_READ:
+        sprintf(to, "can't read sector %u", rx_sector);
+        break;
+    default:
+        sprintf(to, "the file's sectors end (sector %u)", rx_sector);
+    }
+    return reason;
 }
 
 const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t *check, uint16_t len)
@@ -590,16 +691,19 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
             return "sector size";
         }
         dd = map[31] == 0u;
+        root = map[9] | ((uint16_t)map[10] << 8);
     } else {
         rx_start(360, 1);
         if (rx_finish()) goto no_answer;
         ram_read(buffers[1], map, 128);
         long_links = map[0] != 2u;
+        root = 361;
     }
 
     if (find_file(filename, bm, check, len)) {
+        const char *why = explain();
         fifo_close();
-        return "file not found on the disk";
+        return why;
     }
     tries = 10;
     return 0;
