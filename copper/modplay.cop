@@ -11,7 +11,7 @@
 ; to two bytes of silence. So there are no sample interrupts, and nobody has to remember the other channels'
 ; DMA bits.
 ;
-; It needs SPLIT and MUL, which the copper has from spec v0.13 on.
+; It needs a core with copper spec v0.14: the opcodes were regrouped there.
 ;
 ; Threads 0-3 start at "play" with base $80, and these registers (the 6502 writes them into the context area):
 ; ROWP = 0, 4, 8, 12; the period and the target 428; the rest 0.
