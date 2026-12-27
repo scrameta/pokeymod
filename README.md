@@ -76,6 +76,9 @@ FIFO n      on for divisors below n (1-63)
 FIFO OFF    off
 ```
 
+`fifotest.xex D1:` looks for faults: it reads sector 1 through the FIFO with the 6502 and with the copper, and
+compares the bytes with the ones that the OS reads. It writes nothing to the disk.
+
 To boot SpartaDOS X at divisor 0: start with a divisor that works, run `FIFO`, set the drive (RespeQt) to
 divisor 0, and cold reboot without switching off. The MOD loader leaves the setting as it was.
 

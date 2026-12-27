@@ -15,12 +15,12 @@ COPPER_INSTR = 31e-6 / 96
 
 
 class Atari:
-    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, stray=(), drive=1, sdx_device=None):
+    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, stray=(), drive=1, sdx_device=None, sio_errors=0):
         self.m = m = ObservableMemory(); self.cpu = c = MPU(memory=m)
         self.disk, self.data, self.divisor, self.fault, self.latency, self.sdx = disk, data, divisor, fault, latency, sdx
         # AspeQt's and RespeQt's speed: it changes after two command frames that they can't read, and a read
         # of a frame takes up to 0.5 s
-        self.drive = drive; self.stray = stray; self.noise = noise; self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
+        self.drive = drive; self.sio_errors = sio_errors; self.stray = stray; self.noise = noise; self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
         self.fifo_core = fifo_core; self.extra = 0.0; self.text = ''; self.fpos = 0; self.is_open = False
         self.commands = 0; self.cio_bytes = 0; self.high_speed_ok = 0
         # the copper and the sample RAM
@@ -109,8 +109,11 @@ class Atari:
         if r == 0x0E:
             t = self.now(); return 0xFF ^ (0x10 if self.irqen & 0x10 and t >= self.txempty else 0) ^ (8 if t >= self.txdone else 0)
         if r == 0x0D: return self.fifo.pop(0)[1] if self.fifo and self.fifo[0][0] <= self.now() else 0
-        if r == 0x0B: self.ctime = max(self.ctime, self.now()); return self.level()
-        if r == 0x86: self.quiet(); return self.ram[self.ptr]
+        if r == 0x0B: self.copper(); self.ctime = max(self.ctime, self.now()); return self.level()
+        if r == 0x86:
+            self.quiet()
+            assert not self.cop.running, 'the 6502 reads sample RAM while the copper runs'     # wrong bytes on the core
+            return self.ram[self.ptr]
         if r == 0x95: self.copper(); return (1 if self.cop.run_on else 0) | (0x40 if self.cop.queue else 0)
         if r == 0x9A: self.copper(); return self.sig
         return 0xFF
@@ -215,6 +218,7 @@ class Atari:
     def sio(self):
         m = self.m; buf = m[0x304] | m[0x305] << 8; cmd = m[0x302]; m[0x303] = 1
         self.extra += 0.02; self.fast = False
+        if self.sio_errors: self.sio_errors -= 1; m[0x303] = 138; return
         if cmd == 0x53: d = [0x20 if self.disk.dd else 0, 255, 224, 0]
         elif cmd == 0x3F: d = [self.divisor]
         elif cmd == 0x52: d = self.disk.s[m[0x30A]]

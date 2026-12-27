@@ -16,9 +16,11 @@
 #include "pokeymax.h"
 #include "fifo_sio.h"
 
+#ifndef FIFO_TEST                   /* fifo_test.c includes this file */
 #pragma code-name("HIGHCODE")
 #pragma rodata-name("HIGHRO")
 #pragma bss-name("HIGHBSS")
+#endif
 
 #include "modload_cop.h"
 
@@ -71,10 +73,16 @@ static uint8_t  is_open;
 static uint8_t  old_border, old_sioctl;
 static uint8_t  unit, divisor;
 static uint8_t  tries;
+#ifdef FIFO_TEST
+static uint8_t  deaf;               /* 1: send_command() doesn't start the copper */
+#else
+#define deaf 0
+#endif
 static uint8_t  par[5];             /* a thread's parameters */
 
 /* the sector on its way */
-static uint8_t  rx_busy;
+static uint8_t  rx_busy;            /* 1: ordered, 2: it is here (or has failed: rx_result) */
+static uint8_t  rx_result;
 static uint16_t rx_sector;
 static uint8_t  rx_buffer;
 
@@ -86,6 +94,7 @@ static uint8_t  long_links;         /* MyDOS: 16-bit links without a file number
 static uint8_t  file_number;        /* 0xFF: not known yet */
 static uint16_t next_sector;        /* the one after the last one ordered, 0 = no more */
 static uint8_t  cur;                /* the buffer with the bytes at the current position */
+static uint16_t cur_sector;         /* the sector in it */
 static uint16_t offset, avail;      /* in that buffer */
 static uint32_t position;
 static uint16_t root;               /* the main directory: its sector map, or its first sector */
@@ -174,7 +183,9 @@ static uint8_t wait_cv(void)
     return wait_signal(SIG_CV, 50) == 0u;
 }
 
-/* Copy from sample RAM. Only while thread 1 is stopped. */
+/* Copy from sample RAM. Only while both threads are stopped: up to and including the core of December 2026,
+ * the 6502 gets a wrong byte if it reads RAMDATA just after the copper has written to the RAM. A thread
+ * that waits for bytes writes all the time, so that is one read in five. */
 static void ram_read(uint16_t a, uint8_t *to, uint8_t n)
 {
     do {
@@ -295,7 +306,7 @@ static void send_command(uint8_t command, uint16_t aux)
     lines(4);
     POKE(REG_CFGUNLOCK, 0x00);          /* empty the FIFO */
     POKE(REG_CSIG, SIG_OK | SIG_BAD | SIG_ACK);
-    start_thread(0, COP_RX_SECTOR, 4);
+    if (!deaf) start_thread(0, COP_RX_SECTOR, 4);
     lines(2);
     POKE(PBCTL, 0x3C);
     POKE(REG_POKEY_IRQEN, PEEK(POKMSK) & 0xC7u);
@@ -358,6 +369,10 @@ static uint8_t tail[4];             /* and the first of them */
 static uint8_t rx_finish(void)
 {
     uint8_t n, s;
+    if (rx_busy == 2u) {
+        rx_busy = 0;
+        return rx_result;
+    }
     rx_busy = 0;
     for (n = tries; ; ) {
         s = wait_signal(SIG_ACK | SIG_BAD, 8);
@@ -381,6 +396,14 @@ static uint8_t rx_finish(void)
         }
         order();
     }
+}
+
+/* Wait for a sector that is on its way, so that thread 0 is stopped. rx_finish() gives the result later. */
+static void rx_settle(void)
+{
+    if (rx_busy != 1u) return;
+    rx_result = rx_finish();
+    rx_busy = 2;
 }
 
 /* Forget a sector that is on its way. */
@@ -431,6 +454,7 @@ static uint8_t advance(void)
     }
     if (rx_finish() || wait_cv()) return 1;
     cur = rx_buffer;
+    cur_sector = rx_sector;
     offset = 0;
     avail = is_long(rx_sector) ? 256u : 128u;
 
@@ -493,6 +517,7 @@ static uint8_t read_bytes(uint8_t *to, uint8_t n)
         while (avail == 0u) if (advance()) return 1;
         k = left < avail ? left : avail;
         if (wait_cv()) return 1;
+        rx_settle();
         ram_read(buffers[cur] + offset, to, (uint8_t)k);
         to += k;
         left -= k;
@@ -607,17 +632,29 @@ static uint8_t open_path(uint16_t dir, const char *path)
     return 0;
 }
 
+/* The first byte that differs: where, the DOS's, the copper's, and the copper's read again. And how many differ. */
+static uint16_t wrong_at, wrong_sector, wrong_count;
+static uint8_t  wrong[3];
+
 static uint8_t same_bytes(const uint8_t *check, uint16_t len)
 {
+    uint16_t i;
     uint8_t b;
-    while (len--) {
+    wrong_count = 0;
+    for (i = 0; i < len; i++) {
         if (read_bytes(&b, 1)) return 0;
-        if (b != *check++) {
-            problem = PROBLEM_BYTES;
-            return 0;
+        if (b == check[i]) continue;
+        if (wrong_count++ == 0u) {
+            wrong_at = i;
+            wrong_sector = cur_sector;
+            wrong[0] = check[i];
+            wrong[1] = b;
+            ram_read(buffers[cur] + offset - 1u, &wrong[2], 1);
         }
     }
-    return 1;
+    if (wrong_count == 0u) return 1;
+    problem = PROBLEM_BYTES;
+    return 0;
 }
 
 /* Open the file at path, and go to the position of bm. The sector numbers come from the disk itself,
@@ -700,7 +737,8 @@ static const char *explain(void)
         sprintf(to, "no \"%.11s\" in its folder", name);
         break;
     case PROBLEM_BYTES:
-        sprintf(to, "the file has other bytes (sector %u)", rx_sector);
+        sprintf(to, "%u other bytes from +%u (sector %u):\nDOS %02X, FIFO %02X, again %02X", wrong_count,
+                wrong_at, wrong_sector, wrong[0], wrong[1], wrong[2]);
         break;
     case PROBLEM_READ:
         explain_read(to);
@@ -725,7 +763,13 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     if (*filename++ != ':') return "not a D: file";
 
     /* the drive's speed, and its sector size (SpartaDOS disks have that on the disk too) */
-    if (!os_command(0x53, 4, 0)) return "not an SIO drive";
+    for (tries = 3; !os_command(0x53, 4, 0); ) {
+        if (--tries == 0u) {
+            sprintf(reason, "D%u: isn't an SIO drive, or doesn't\nanswer (status %u)", unit, DCB[3]);
+            return reason;
+        }
+        pause_frames(28);               /* RespeQt can still be at another speed */
+    }
     dd = (map[0] & 0x20u) != 0u;
     divisor = 0x28;
     if (os_command(0x3F, 1, 0) && map[0] < 0x28u) divisor = map[0];
