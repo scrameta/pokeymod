@@ -30,11 +30,13 @@ uint16_t fifo_ram_base(void);
 /* The POKEY divisor in use: 0 = 127 kbps */
 uint8_t fifo_divisor(void);
 
+/* Load the patterns to where find_pattern_ram() wants them, after fifo_open(). check[] is fifo_open()'s: the
+ * first 256 bytes. Those for main RAM go to sample RAM from stage on, as this code is still there; stage is
+ * for the first of them. 1 = read error */
+uint8_t fifo_patterns(const uint8_t *check, uint16_t stage);
+
 /* The file is in a PC folder that AspeQt or RespeQt shows as a disk. If fifo_open() fails then, the DOS has lost its place in the file. */
 extern uint8_t fifo_in_folder;
-
-/* n bytes (0: 256) into the Atari's memory. Returns 0 if all is well. */
-uint8_t fifo_read(uint8_t *to, uint8_t n);
 
 /* Go on n bytes further in the file. Like all the following: returns 0 if all is well. */
 uint8_t fifo_skip(uint32_t n);

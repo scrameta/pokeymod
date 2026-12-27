@@ -25,7 +25,7 @@ SHARED_C = src/pokeymax_hw.c src/adpcm.c
 # --- Main loader and player ---
 LOADER_C = src/mod_loader.c src/app_loader.c src/mod.c src/mod_default_progress_plugin.c src/mod_pattern_bank_loader.c src/cio_file.c src/cio_call.s src/sdx_path.c src/fifo_sio.c \
            $(SHARED_C)
-LOADER_S = src/fifo_code.s src/ram_check.s src/memcpy_banked.s src/adpcm_encode_block_asm.s
+LOADER_S = src/fifo_code.s src/ram_check.s src/ram_to_bank.s src/memcpy_banked.s src/adpcm_encode_block_asm.s
 
 PLAYER_C = src/app_player.c src/app_player_core.c src/modplayer.c src/chan_base.c \
            src/pokeymax_hw.c src/tables.c src/mod_pattern_bank.c src/mod.c src/cop_player.c

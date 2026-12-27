@@ -130,6 +130,8 @@ class Atari:
         if r == 0x86:
             self.quiet()
             return self.peek()
+        if r == 0x87:
+            self.quiet(); v = self.peek(); self.ptr = self.ptr + 1 & 0xFFFF; return v
         if r == 0x95: self.copper(); return (1 if self.cop.run_on else 0) | (0x40 if self.cop.queue else 0)
         if r == 0x9A: self.copper(); return self.sig
         return 0xFF
@@ -236,7 +238,9 @@ class Atari:
             m[io + 12], m[io + 13], m[io + 14] = self.disk.note(self.fpos) if self.disk.note else (
                 self.fpos & 255, self.fpos >> 8 & 255, self.fpos >> 16)
             self.noted = self.fpos
-        elif cmd == 0x25: self.fpos = self.noted
+        elif cmd == 0x25:
+            self.fpos = self.noted
+            if hasattr(self.disk, 'open'): self.disk.open(); self.disk.read(self.noted)
         c.y = st; m[io + 3] = st; c.p = c.p & 0x7D; c.a = 0
 
     def sio(self):

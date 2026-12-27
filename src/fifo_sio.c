@@ -5,8 +5,7 @@
  * one, thread 1 converts the sector before from the other. The rule that keeps them apart: before a
  * buffer is read or a new sector is ordered into it, wait_cv() waits for thread 1.
  *
- * This file is only in memory until the patterns are loaded: no code after that may call it. Its
- * variables aren't cleared at the start.
+ * This file's code is only in memory until load_patterns_to_banks(): no code after that may call it.
  */
 
 #include <stdint.h>
@@ -17,19 +16,19 @@
 #include "fifo_sio.h"
 
 #ifndef FIFO_TEST                   /* fifo_test.c includes this file */
+#include "pokeymax_hw.h"
+#include "memcpy_banked.h"
+#include "mod_struct.h"
+#include "mod_pattern_bank_loader.h"
 #pragma code-name("HIGHCODE")
 #pragma rodata-name("HIGHRO")
-#pragma bss-name("HIGHBSS")
 #endif
 
 #include "modload_cop.h"
 
-/* not in HIGHBSS: that one isn't set to 0, and it is almost full */
-#pragma bss-name(push, "BSS")
 uint8_t fifo_in_folder;
 static char full[128];              /* find_file()'s path */
 static char reason[170];            /* why the FIFO can't be used */
-#pragma bss-name(pop)
 
 /* POKEY 1 */
 #define REG_AUDF3   0xD204u
@@ -63,6 +62,7 @@ static char reason[170];            /* why the FIFO can't be used */
 #define CAP2_PLAYER     0x06u   /* copper, 64K sample RAM */
 #define SIOCTL_LEVEL    0x08u
 /* the Atari */
+#define PORTB       0xD301u
 #define PBCTL       0xD303u
 #define VCOUNT      0xD40Bu
 #define SSKCTL      0x0232u
@@ -113,7 +113,11 @@ static uint32_t position;
 static uint16_t root;               /* the main directory: its sector map, or its first sector */
 static uint16_t first_map;
 static uint16_t map_index;
+#ifdef FIFO_TEST
 static uint8_t  map[256];
+#else
+#define map (pattern_buffer + 768)          /* not needed at the same time as os_answer */
+#endif
 static uint8_t  entry[DIR_ENTRY];
 static char     name[11];           /* the part of the path that is looked up; '?' = any character */
 
@@ -195,16 +199,17 @@ static uint8_t wait_cv(void)
     return wait_signal(SIG_CV, 50) == 0u;
 }
 
-/* Copy from sample RAM. Only while thread 1 is stopped. Thread 0 may run: that needs a core with
- * atari_xl_fpga's PR 23, as older ones give wrong bytes just after the copper has written to the RAM. */
+static void ram_address(uint16_t a)
+{
+    POKE(REG_RAMADDRL, a & 0xFFu);
+    POKE(REG_RAMADDRH, a >> 8);
+}
+
+/* Copy from sample RAM. Only while thread 1 is stopped, as it uses RAMADDR, too. Thread 0 may run. */
 static void ram_read(uint16_t a, uint8_t *to, uint8_t n)
 {
-    do {
-        POKE(REG_RAMADDRL, a & 0xFFu);
-        POKE(REG_RAMADDRH, a >> 8);
-        *to++ = PEEK(REG_RAMDATA);
-        ++a;
-    } while (--n);
+    ram_address(a);
+    do *to++ = PEEK(REG_RAMDATAINC); while (--n);
 }
 
 /* CAPABILITY2 has all of these bits */
@@ -337,7 +342,6 @@ static void send_command(uint8_t command, uint16_t aux)
 #ifdef FIFO_TEST
 static uint8_t os_answer[512];
 #else
-#include "mod_pattern_bank_loader.h"
 #define os_answer (pattern_buffer + 512)    /* the first 256 bytes are fifo_open()'s check[] */
 #endif
 
@@ -876,8 +880,8 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
         ram_read(buffers[1], map, 128);
         /* A PC folder that AspeQt or RespeQt shows as a disk: nothing is in use, though there are files. It
          * keeps one place in each file, and gives the data there for almost any sector number. So the
-         * DOS, which reads the patterns later, can lose its place when the copper reads the file: mod_loader.c
-         * keeps a sum of the patterns, to check them. */
+         * DOS, which reads the patterns later, can lose its place when the copper reads the file. The loader
+         * then reads the patterns itself, or uses the DOS for all. */
         if (map[3] == 0u && map[4] == 0u && map[10] == 0x7Fu && map[11] == 0xFFu) {
             fifo_in_folder = 1;
             if (go_on_in_folder(bm, check, len)) goto no_file;
@@ -911,10 +915,43 @@ uint16_t fifo_ram_base(void)
     return COP_SAMPLES;
 }
 
-uint8_t fifo_read(uint8_t *to, uint8_t n)
+#ifndef FIFO_TEST
+uint8_t fifo_patterns(const uint8_t *check, uint16_t stage)
 {
-    return read_bytes(to, n);
+    uint8_t  i, portb;
+    uint8_t *to;
+    uint16_t n, k;
+
+    for (i = 0; i < mod.banks; i++) {
+        portb = mod.pattern_portb[i];
+        to = mod.pattern_bank_addr[i];
+        n = i + 1u == mod.banks ? (((uint16_t)mod.pattern_data_size - 1u) & 0x0FFFu) + 1u : 0x1000u;
+        if (i == 0u) {
+            if (portb == 0xFFu) pokeymax_write_ram(stage, check, 256);
+            else memcpy_banked(to, (uint8_t *)check, 256, portb, PEEK(PORTB), 0x40);
+            to += 256;
+            n -= 256u;
+        }
+        if (portb == 0xFFu) {
+            if (fifo_begin(stage + (i ? (uint16_t)i << 12 : 256u), 0, 0) || fifo_convert(n) || fifo_end()) return 1;
+            continue;
+        }
+        while (n) {
+            while (avail == 0u) if (advance()) return 1;
+            k = n < avail ? n : avail;
+            if (wait_cv()) return 1;
+            ram_address(buffers[cur] + offset);
+            ram_to_bank(to, (uint8_t)k, portb);
+            to += k;
+            n -= k;
+            offset += k;
+            avail -= k;
+            position += k;
+        }
+    }
+    return 0;
 }
+#endif
 
 uint8_t fifo_divisor(void)
 {

@@ -57,15 +57,14 @@ def longboot(data):
 
 
 def in_folder(name, data, **k):
-    """the FIFO loads from a PC folder, leaves the other files' places alone, and knows the patterns' sum"""
+    """the FIFO loads from a PC folder, leaves the other files' places alone, and loads the patterns, too"""
     d = disks.Folder(data); d.pos[0] = d.prev[0] = 250
     rewinds = []; old = d.rewind; d.rewind = lambda: (rewinds.append(1), old())
     want = load(disks.Folder(data), data, '/S D1:X.MOD')[1]
     a, got = load(d, data, 'D1:X.MOD', **k)
     assert 'SIO FIFO, POKEY' in a.text and 'read error' not in a.text, a.text
     assert got == want and len(rewinds) == 1, (name, len(rewinds))
-    n = max(data[952:1080]) + 1; s = a.labels['_pattern_sum']
-    assert a.m[a.labels['_pattern_sum_known']] == 1 and a.m[s] | a.m[s + 1] << 8 == sum(data[1084:1084 + 1024 * n]) & 0xFFFF
+    assert a.m[a.labels['_patterns_staged']] == 1       # the DOS doesn't have to read the patterns
     print('%-34s same samples; FIFO %5s s' % (name, re.search(r'loaded in ([\d.]+) s', a.text).group(1)), flush=True)
 
 

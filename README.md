@@ -51,15 +51,18 @@ command frames, finds the next sector and shows the progress.
   MyDOS disks (through NOTE when another DOS than SpartaDOS runs).
   It compares the first 256 pattern bytes with what the DOS reads before it goes on.
 - A PC folder that AspeQt or RespeQt shows as a disk works too. Such a folder keeps one place in each file for
-  all readers, so the loader goes on in the file where the DOS is, and checks the patterns that the DOS reads
-  afterwards. If they are wrong, it says so and stops: use `/S` then.
+  all readers, so the loader goes on in the file where the DOS is.
 - In every other case (another core, PCLink, a hard disk, 512-byte sectors, read errors), the CIO loader
   loads the samples as before, and the reason is on the screen.
 - The first 2 KB of sample RAM are for the copper: its context area, the program and two sector buffers.
   Samples start at `$0800`, and a MOD with more than 62 KB of samples gets ADPCM. `/S` loads and plays without
   the copper and leaves samples all 64 KB.
-- It needs a core with the shared bus fixes (atari_xl_fpga PR 23, December 2026). Older ones give wrong bytes.
-- The patterns still load through CIO.
+- It needs a core with the shared bus fixes (atari_xl_fpga PR 23, December 2026), and with
+  reads of RAMDATAINC that step the address. Older ones give wrong bytes.
+- The patterns come first in the file. The 6502 copies them from the sector buffer to the RAM banks or the RAM
+  under the OS, through `$D287` (RAMDATAINC), which steps the address for reads, too. The first 12K of them
+  belong in main RAM, where the loader still is, so they wait at the end of sample RAM until it is done. If the
+  samples leave no room there, the patterns go to other RAM, or else the DOS loads them as before.
 - At the end it says how many commands it had to send again and why, and the first 8 of those sectors.
 - The speed set-up is in one place, `serial_on()` in `src/fifo_sio.c`.
 

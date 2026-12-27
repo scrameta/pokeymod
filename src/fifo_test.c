@@ -255,7 +255,7 @@ int main(int argc, char *argv[])
         return 1;
     }
     unit = arg[1] >= '1' && arg[1] <= '9' ? arg[1] - '0' : 1;
-    if (!has_fifo()) {
+    if (!capable(CAP2_NEEDED)) {
         printf("This core has no FIFO or copper.\n");
         return 1;
     }
