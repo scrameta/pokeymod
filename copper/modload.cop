@@ -39,15 +39,26 @@ topbit     = shifts + 9         ; bit 0 -> bit 7
 ; R0,R1 = the buffer, R2 = data bytes / 16, R3 = data bytes (0 = 256)
 RXCNT   = R4
 SUM     = R5
+STRAYS  = R6                    ; bytes that aren't an answer: how many since copper_on(), and the last one
+STRAY   = R7
 
 rx_sector:
-        CALL status             ; ACC = the first answer
+@ack:   CALL status             ; ACC = the first answer
         SUB  #'A'
-        JNZ  rx_bad
-        SIGNAL SIG_RX_ACK
-        CALL status
+        JZ   @acked
+        SUB  #('N'-'A')
+        JZ   rx_bad
+        CALL stray
+        JUMP @ack
+@acked: SIGNAL SIG_RX_ACK
+@done:  CALL status
         SUB  #'C'
-        JNZ  rx_bad
+        JZ   @data
+        SUB  #('E'-'C')
+        JZ   rx_bad
+        CALL stray
+        JUMP @done
+@data:
         CALL rewind
         LDA  R2
         STA  RXCNT
@@ -87,6 +98,12 @@ status: CALL rewind             ; one byte from the drive -> ACC (the data overw
         STORE SERIN
         CALL rewind
         LDA  (R14)+
+        RET
+
+stray:  CALL rewind             ; not from the drive: count it, and wait for the next
+        LDA  (R14)+
+        STA  STRAY
+        INC  STRAYS
         RET
 
 rewind: LDA  R0

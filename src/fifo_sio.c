@@ -29,6 +29,7 @@
 #define REG_AUDC4   0xD207u
 #define REG_LEVEL   0xD20Bu         /* bytes in the FIFO, with SIOCTL_LEVEL */
 #define REG_SEROUT  0xD20Du
+#define REG_SERIN   0xD20Du
 #define REG_SKCTL   0xD20Fu
 /* the copper */
 #define REG_CCTRL   0xD295u
@@ -60,6 +61,9 @@
 #define SIG_BAD     (1u << COP_SIG_RX_BAD)
 #define SIG_ACK     (1u << COP_SIG_RX_ACK)
 #define SIG_CV      (1u << COP_SIG_CV)
+
+/* Thread 0 counts bytes that come where the drive's answer should be, and skips them: R6, and R7 = the last. */
+#define STRAYS 0x0016u
 
 #define DIR_ENTRY   23u
 
@@ -97,7 +101,7 @@ static uint8_t  problem;
 #define PROBLEM_BYTES   2u          /* other bytes than the DOS reads */
 #define PROBLEM_READ    3u          /* rx_sector can't be read */
 #define PROBLEM_LINK    4u          /* rx_sector isn't part of the file */
-static char     reason[140];
+static char     reason[170];
 
 /* the conversion */
 static uint8_t  cv_busy, cv_shift, cv_adpcm;
@@ -203,6 +207,9 @@ static void copper_on(void)
     POKE(REG_RAMADDRL, COP_ORG & 0xFFu);
     POKE(REG_RAMADDRH, COP_ORG >> 8);
     for (i = 0; i < COP_SIZE; i++) POKE(REG_RAMDATAINC, cop_code[i]);
+    POKE(REG_RAMADDRL, STRAYS & 0xFFu);
+    POKE(REG_RAMADDRH, STRAYS >> 8);
+    POKE(REG_RAMDATAINC, 0);
     POKE(REG_CSIG, 0xFF);
     POKE(REG_CCTRL, CCTRL_RUN);
 }
@@ -341,7 +348,8 @@ static void rx_start(uint16_t sector, uint8_t buffer)
 
 /* What went wrong at the last try. */
 static uint8_t failure;
-static uint8_t extra;               /* bytes that came after bad data */
+static uint8_t extra;               /* bytes that came after bad data, */
+static uint8_t tail[4];             /* and the first of them */
 #define FAIL_NO_ACK     0u
 #define FAIL_NAK        1u
 #define FAIL_NO_DATA    2u
@@ -367,6 +375,7 @@ static uint8_t rx_finish(void)
         extra = PEEK(REG_LEVEL);
         if (failure == FAIL_BAD_DATA && extra == 128u && !is_long(rx_sector)) dd = long_boot = 1;
         if (--n == 0u) {
+            for (s = 0; s < 4u; s++) tail[s] = PEEK(REG_SERIN);
             problem = PROBLEM_READ;
             return 1;
         }
@@ -653,14 +662,15 @@ static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t 
 static const char *explain_read(char *to)
 {
     static const char *const text[4] = { "no answer", "answer", "no data", "bad data" };
+    uint8_t b[2];
     uint8_t n = sprintf(to, "D%u sector %u: %s", unit, rx_sector, text[failure]);
     if (failure == FAIL_NAK || failure == FAIL_BAD_DATA) {
-        /* For "answer": 'N' = $4E is a refusal, other bytes are noise. For "bad data": the drive's error 'E' = $45,
-         * or the data. */
-        uint8_t b[2];
+        /* what is in the buffer: 'N' = $4E, 'E' = $45, or the data; then what was left in the FIFO */
         ram_read(buffers[rx_buffer], b, 2);
-        n += sprintf(to + n, " $%02X%02X+%u", b[0], b[1], extra);
+        n += sprintf(to + n, " %02X%02X+%u:%02X%02X%02X%02X", b[0], b[1], extra, tail[0], tail[1], tail[2], tail[3]);
     }
+    ram_read(STRAYS, b, 2);
+    if (b[0]) n += sprintf(to + n, "\n%u stray bytes, last %02X", b[0], b[1]);
     sprintf(to + n, ", divisor %u", divisor);
     return reason;
 }
@@ -855,5 +865,7 @@ void fifo_close(void)
     wait_cv();
     rx_drop();
     POKE(REG_CCTRL, CCTRL_STOPALL);
+    ram_read(STRAYS, tail, 2);
+    if (tail[0]) printf("SIO FIFO: %u stray bytes, last $%02X\n", tail[0], tail[1]);
     serial_off();
 }

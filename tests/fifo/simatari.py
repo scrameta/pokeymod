@@ -15,12 +15,12 @@ COPPER_INSTR = 31e-6 / 96
 
 
 class Atari:
-    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, drive=1, sdx_device=None):
+    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, stray=(), drive=1, sdx_device=None):
         self.m = m = ObservableMemory(); self.cpu = c = MPU(memory=m)
         self.disk, self.data, self.divisor, self.fault, self.latency, self.sdx = disk, data, divisor, fault, latency, sdx
         # AspeQt's and RespeQt's speed: it changes after two command frames that they can't read, and a read
         # of a frame takes up to 0.5 s
-        self.drive = drive; self.noise = noise; self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
+        self.drive = drive; self.stray = stray; self.noise = noise; self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
         self.fifo_core = fifo_core; self.extra = 0.0; self.text = ''; self.fpos = 0; self.is_open = False
         self.commands = 0; self.cio_bytes = 0; self.high_speed_ok = 0
         # the copper and the sample RAM
@@ -108,6 +108,7 @@ class Atari:
         if r == 0x1C: return 1
         if r == 0x0E:
             t = self.now(); return 0xFF ^ (0x10 if self.irqen & 0x10 and t >= self.txempty else 0) ^ (8 if t >= self.txdone else 0)
+        if r == 0x0D: return self.fifo.pop(0)[1] if self.fifo and self.fifo[0][0] <= self.now() else 0
         if r == 0x0B: self.ctime = max(self.ctime, self.now()); return self.level()
         if r == 0x86: self.quiet(); return self.ram[self.ptr]
         if r == 0x95: self.copper(); return (1 if self.cop.run_on else 0) | (0x40 if self.cop.queue else 0)
@@ -175,7 +176,7 @@ class Atari:
         if kind == 'silent': return
         t = self.now() + self.latency / 2
         if kind == 'nak' or n not in self.disk.s: self.fifo.append((t, ord('N'))); return
-        d = bytes(self.disk.s[n]); s = self.checksum(d); out = [(t, ord('A'))]; t += self.latency / 2
+        d = bytes(self.disk.s[n]); s = self.checksum(d); out = [(t, b) for b in self.stray[:1]] + [(t, ord('A'))] + [(t, b) for b in self.stray[1:]]; t += self.latency / 2
         for b in bytes([ord('C')]) + d + bytes([s ^ 1 if kind == 'checksum' else s]): t += 10 * bit; out.append((t, b))
         assert not self.fifo, 'a new command with the FIFO in use'
         self.fifo += out

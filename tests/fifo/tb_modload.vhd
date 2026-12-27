@@ -75,7 +75,7 @@ begin
     end procedure;
     variable sum : natural := 0;
   begin
-    wait until go; send(16#41#); wait for 300 us; send(16#43#);
+    wait until go; send(16#20#); send(16#41#); wait for 300 us; send(16#43#);
     for i in 0 to 255 loop
       send(sec(i)); sum := sum + sec(i); if sum > 255 then sum := sum - 255; end if;
     end loop;
