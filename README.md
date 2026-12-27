@@ -80,7 +80,7 @@ the samples were loaded. In simulation, agend.mod takes 0.4% of the 6502's time 
   (effects B, D, E6, EE and F; `src/cop_player.c`). There is no VBI work and there are no sample-end IRQs.
   The background colour changes while the IRQ runs, as in the 6502 player.
 - The program and its tables are in the first 2 KB of sample RAM, so samples start at `$0800`.
-- It needs the copper's `SPLIT` and `MUL` (copper spec v0.13, atari_xl_fpga PR 27, December 2026). With an older
+- It needs the copper's `SPLIT` and `MUL` (copper spec v0.14, December 2026, with its regrouped opcodes). With an older
   copper nothing plays: use `/6` there.
 - `/6` plays with the 6502 as before, and so does `/T`. `/S` does without the copper altogether and has all
   64 KB for samples. Without a copper the 6502 plays.
