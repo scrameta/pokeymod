@@ -19,7 +19,7 @@ static PIADef PIA;
 #include "ram_check.h"
 
 #pragma bss-name(push, "LOWBSS")
-static char buffer[1024];
+uint8_t pattern_buffer[PATTERN_BUFFER];
 #pragma bss-name(pop)
 
 //#pragma bss-name(push, "PATTERNBSS")
@@ -101,8 +101,18 @@ uint8_t find_pattern_ram(void)
     return 0;
 }
 
+uint16_t pattern_sum;
+uint8_t  pattern_sum_known;
+
+void pattern_sum_add(const uint8_t *data, uint16_t n)
+{
+    while (n--) pattern_sum += *data++;
+}
+
 uint8_t load_patterns_to_banks(void)
 {
+    uint8_t *to;
+    uint16_t right_sum = pattern_sum;
     uint8_t i;
     uint8_t f_ok;
     uint32_t pattern_data_pos;
@@ -110,6 +120,7 @@ uint8_t load_patterns_to_banks(void)
     if (find_pattern_ram()) return 1;
 
     // Load the pattern data
+    pattern_sum = 0;
     f_ok = cio_open(mod.filename)==0;
     pattern_data_pos = 0;
     printf("Loading patterns\nsize %ld into %d banks\n",mod.pattern_data_size,mod.banks);
@@ -133,18 +144,26 @@ uint8_t load_patterns_to_banks(void)
             }
             if ((mod.pattern_portb[i]&0x11) == 0x11) // Main mem
             {
-                cio_read((char *)(mod.pattern_bank_addr[i]+(pattern_data_pos&0x0fff)),1024);
+                to = (uint8_t *)(mod.pattern_bank_addr[i]+(uint16_t)(pattern_data_pos&0x0fff));
+                cio_read(to,1024);
+                if (pattern_sum_known) pattern_sum_add(to,1024);
             }
             else
             {
-                cio_read(&buffer[0],1024);
-                memcpy_banked((uint8_t *)(mod.pattern_bank_addr[i] + (uint16_t)(pattern_data_pos&0x0fff)), (const uint8_t *)&buffer[0], 1024, mod.pattern_portb[i],PIA.portb,0x40);
+                cio_read(pattern_buffer,1024);
+                if (pattern_sum_known) pattern_sum_add(pattern_buffer,1024);
+                memcpy_banked((uint8_t *)(mod.pattern_bank_addr[i] + (uint16_t)(pattern_data_pos&0x0fff)), pattern_buffer, 1024, mod.pattern_portb[i],PIA.portb,0x40);
             }
 	    pattern_data_pos+=1024;
         }
         printf("%8ld/%8ld",pattern_data_pos,mod.pattern_data_size);
 
         cio_close();
+        if (pattern_sum_known && pattern_sum != right_sum)
+        {
+            printf("\nThe DOS read other patterns: this PC\nfolder needs loading without /F.\n");
+            return 1;
+        }
     }
     return !f_ok;
 }

@@ -212,9 +212,10 @@ class Atari:
         elif cmd == 3:
             name = ''.join(chr(m[buf + i]) for i in range(3)); assert name in ('D%d:' % self.drive, 'D:M'), name
             self.is_open = True; self.fpos = 0
+            if hasattr(self.disk, 'open'): self.disk.open()
         elif cmd == 12: self.is_open = False
         elif cmd == 7:
-            d = self.data[self.fpos:self.fpos + n]
+            d = self.disk.read(n) if hasattr(self.disk, 'open') else self.data[self.fpos:self.fpos + n]
             for i, b in enumerate(d): m[buf + i] = b
             per = self.disk.ss if self.sdx else self.disk.ss - 3
             self.extra += self.sector_time((self.fpos + len(d) - 1) // per - (self.fpos - 1) // per)

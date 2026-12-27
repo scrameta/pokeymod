@@ -24,6 +24,12 @@
 
 #include "modload_cop.h"
 
+/* not in HIGHBSS: that one isn't set to 0, and it is almost full */
+#pragma bss-name(push, "BSS")
+uint8_t fifo_folders, fifo_in_folder;
+static char full[128];              /* find_file()'s path */
+#pragma bss-name(pop)
+
 /* POKEY 1 */
 #define REG_AUDF3   0xD204u
 #define REG_AUDC3   0xD205u
@@ -664,7 +670,6 @@ static uint8_t try_path(const char *path, const CioBookmark *bm, const uint8_t *
 
 static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t *check, uint16_t len)
 {
-    static char full[128];
 
     if (PEEK(SDX_FLAG) == 'S') {
         /* The path is the one that the kernel used last. That is mostly the current directory, but it can
@@ -690,6 +695,26 @@ static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t 
     avail -= offset;
     position = bm->byte_pos;
     return !same_bytes(check, len);
+}
+
+/* In a PC folder, go on where the DOS is. The DOS has just read the sector with the last byte of check[], and
+ * a folder gives the same data again if it is asked for the last sector again. From there on the sectors are
+ * read in order, each once. The directory isn't read: that would take all files back to their start, and the
+ * DOS can have other files open, such as this program. */
+#define FOLDER_BYTES 125u
+static uint8_t go_on_in_folder(const CioBookmark *bm, const uint8_t *check, uint16_t len)
+{
+    uint16_t at  = (uint16_t)bm->byte_pos;      /* small: the patterns start after the header */
+    uint16_t n   = (at + len - 1u) / FOLDER_BYTES;
+    uint16_t pos = n * FOLDER_BYTES;
+
+    problem = 0;
+    long_links = 0;
+    file_number = 0xFF;
+    next_sector = 432u + n;                     /* the first sector is another, then they go on from 433 */
+    avail = 0;
+    position = pos;
+    return !same_bytes(check + (pos - at), at + len - pos);
 }
 
 static const char *explain_read(char *to)
@@ -748,6 +773,7 @@ static const char *explain(void)
 const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t *check, uint16_t len)
 {
     is_open = 0;
+    fifo_in_folder = 0;
     if (!has_fifo()) return "core without FIFO or copper";
 
     if ((filename[0] | 0x20) != 'd') return "not a D: file";
@@ -800,17 +826,25 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
         ram_read(buffers[1], map, 128);
         /* A PC folder that AspeQt or RespeQt shows as a disk: nothing is in use, though there are files. It
          * keeps one place in each file, and gives the data there for almost any sector number. So the
-         * DOS, which reads the patterns later, would lose its place if the copper read the file. */
+         * DOS, which reads the patterns later, can lose its place if the copper reads the file. */
         if (map[3] == 0u && map[4] == 0u && map[10] == 0x7Fu && map[11] == 0xFFu) {
-            fifo_close();
-            return "D: is a PC folder,\nuse a disk image (ATR)";
+            if (!fifo_folders) {
+                fifo_close();
+                return "D: is a PC folder,\nuse a disk image (ATR), or try /F";
+            }
+            fifo_in_folder = 1;
+            if (go_on_in_folder(bm, check, len)) goto no_file;
+            tries = 10;
+            return 0;
         }
         long_links = map[0] != 2u;
         root = 361;
     }
 
     if (find_file(filename, bm, check, len)) {
-        const char *why = explain();
+        const char *why;
+no_file:
+        why = explain();
         fifo_close();
         return why;
     }
@@ -831,6 +865,11 @@ no_answer:
 uint16_t fifo_ram_base(void)
 {
     return COP_SAMPLES;
+}
+
+uint8_t fifo_read(uint8_t *to, uint8_t n)
+{
+    return read_bytes(to, n);
 }
 
 uint8_t fifo_divisor(void)

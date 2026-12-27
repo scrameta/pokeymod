@@ -53,10 +53,17 @@ def longboot(data):
     return d
 
 
-def folder(data):
-    """the VTOC that AspeQt and RespeQt make up for a folder"""
-    d = disks.dos2(data, sdx=True); d.s[360][:] = bytes([2, 707 & 255, 707 >> 8] + [0] * 7 + [0x7F] + [0xFF] * 89 + [0] * 28)
-    return d
+def in_folder(name, data, **k):
+    """/F: the FIFO loads from a PC folder, leaves the other files' places alone, and knows the patterns' sum"""
+    d = disks.Folder(data); d.pos[0] = d.prev[0] = 250
+    rewinds = []; old = d.rewind; d.rewind = lambda: (rewinds.append(1), old())
+    want = load(disks.Folder(data), data, '/S D1:X.MOD')[1]
+    a, got = load(d, data, '/F D1:X.MOD', **k)
+    assert 'SIO FIFO, POKEY' in a.text and 'read error' not in a.text, a.text
+    assert got == want and len(rewinds) == 1, (name, len(rewinds))
+    n = max(data[952:1080]) + 1; s = a.labels['_pattern_sum']
+    assert a.m[a.labels['_pattern_sum_known']] == 1 and a.m[s] | a.m[s + 1] << 8 == sum(data[1084:1084 + 1024 * n]) & 0xFFFF
+    print('%-34s same samples; FIFO %5s s' % (name, re.search(r'loaded in ([\d.]+) s', a.text).group(1)), flush=True)
 
 
 SMALL = make([5000, 300, 2, 9999 // 2 * 2, 4096], loops=[(0, 2), (100, 200), (0, 2), (1234, 777 * 2)])
@@ -71,7 +78,11 @@ CASES = {
     'sdxmydos': lambda: case('MyDOS folders under SpartaDOS X', disks.dos2(SMALL, True, True, ('A', 'B.DIR', 'X.MOD'), True), SMALL,
                              arg='X.MOD', cwd='>A>B.DIR'),
     'path': lambda: case('path with ".." and wildcards', disks.sparta(SMALL), SMALL, arg='D1:..>MUS*>A?EN*.M*', cwd='>MUSIC>'),
-    'folder': lambda: case('PC folder as a disk', folder(SMALL), SMALL, use=False, arg='D1:X.MOD'),
+    'folder': lambda: case('PC folder as a disk', disks.Folder(SMALL), SMALL, use=False, arg='D1:X.MOD'),
+    'folderF': lambda: in_folder('PC folder with /F', SMALL),
+    'foldererr': lambda: in_folder('... and one bad answer in 9', SMALL,
+                                   fault=lambda n: r.choice(['checksum', 'silent']) if r.random() < 1 / 9 else None),
+    'folderbig': lambda: in_folder('agend.mod in a PC folder', MOD),
     'noname': lambda: case('name not on the disk', disks.sparta(SMALL), SMALL, use=False, arg='D1:NOT.MOD'),
     'huge': lambda: case('190K: ADPCM and averaging', disks.sparta(HUGE), HUGE),
     'cwd': lambda: case('current directory', disks.sparta(SMALL), SMALL, arg='AGEND.MOD', cwd='>MUSIC'),

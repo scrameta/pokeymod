@@ -44,6 +44,43 @@ def sparta(data, dd=True, path=('MUSIC', 'AGEND.MOD'), scatter=True):
     return d
 
 
+class Folder:
+    """a PC folder as AspeQt's folderimage.cpp shows it: one place in each file, whatever the sector number.
+    The last sector again gives the same data. read() is the DOS, which keeps only the sector it is in."""
+    def __init__(self, data):
+        self.files = [b'OTHER' * 100, data]; self.s = self; self.dd = False; self.ss = 128; self.note = None
+        self.rewind(); self.cur = 0
+
+    def rewind(self): self.pos = [0, 0]; self.prev = [0, 0]; self.last = [0, 0]
+    def __contains__(self, n): return 1 <= n <= 720
+
+    def __getitem__(self, n):
+        if n == 360: return bytes([2, 707 & 255, 707 >> 8] + [0] * 7 + [0x7F] + [0xFF] * 89 + [0] * 28)
+        if n == 361:
+            self.rewind()
+            return b''.join(b'\x42\1\0' + (369 + i).to_bytes(2, 'little') + b for i, b in enumerate((b'OTHER   TXT', b'X       MOD'))) + bytes(96)
+        if n < 369: return bytes(128)
+        if n <= 432: self.cur = n - 369
+        f = self.cur
+        if f > 1: return bytes(128)
+        if n == self.last[f]: self.pos[f] = self.prev[f]
+        d = self.files[f][self.pos[f]:self.pos[f] + 125]; k = 433 if n <= 432 or n == 719 else n + 1
+        self.prev[f] = self.pos[f]; self.pos[f] += len(d); self.last[f] = n
+        if self.pos[f] >= len(self.files[f]): k = 0
+        return d.ljust(125, b'\0') + bytes([f * 4 | k >> 8, k & 255, len(d)])
+
+    def open(self): self[361]; self.next = 370; self.buf = b''
+
+    def read(self, n):
+        out = b''
+        while len(out) < n:
+            if not self.buf:
+                if not self.next: break
+                d = self[self.next]; self.next = (d[125] & 3) << 8 | d[126]; self.buf = d[:d[127]]
+            k = n - len(out); out += self.buf[:k]; self.buf = self.buf[k:]
+        return out
+
+
 def dos2(data, dd=False, mydos=False, path=('X.MOD',), sdx=False):
     """a DOS 2 or MyDOS disk; note(pos) is what NOTE gives (SpartaDOS X gives the position, so None there)"""
     d = Disk(dd, 2000 if mydos else 720); pay = d.ss - 3

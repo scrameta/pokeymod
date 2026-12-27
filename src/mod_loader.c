@@ -19,7 +19,7 @@
 
 // TODO remove all printf
 
-#define SECTOR_SIZE 1024
+#define SECTOR_SIZE PATTERN_BUFFER
 
 static uint8_t mod_file_open = 0;
 static uint8_t default_legacy_bpm = DEFAULT_BPM;
@@ -29,9 +29,7 @@ static uint8_t fifo_allowed = 1;
 /* load_file() results besides 0 and 1 (error) */
 #define LOAD_FIFO_FAILED 2u
 
-#pragma bss-name(push, "LOWBSS")
-static uint8_t sector_buf[SECTOR_SIZE];
-#pragma bss-name(pop)
+#define sector_buf pattern_buffer      /* the patterns are loaded later */
 static uint8_t adpcm_out[SECTOR_SIZE / 2];
 
 uint8_t mod_row_buf[MOD_CHANNELS * 4];
@@ -117,6 +115,7 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     uint32_t sample_data_offset;
 
     memset(&mod, 0, sizeof(mod));
+    pattern_sum_known = 0;
 
     strncpy(mod.filename, filename, 64);
 
@@ -183,6 +182,7 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
         why = fifo_open(mod.filename, &mod.pattern_bookmark, sector_buf, 256);
         if (why) {
             printf("No SIO FIFO: %s\n", why);
+            if (fifo_in_folder) goto fifo_failed;
         } else {
             fifo = 1;
             /* the copper's program and buffers have the first 2K */
@@ -426,7 +426,17 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     if (fifo) {
         pokeymax_ram_ptr = fifo_ram_base();
         /* fifo_open() has read 256 bytes from the start of the patterns */
-        if (fifo_skip(mod.pattern_data_size - 256u)) goto fifo_failed;
+        if (fifo_in_folder) {
+            /* the DOS may lose its place in the file, so its patterns are checked with this sum */
+            uint8_t pages = (uint8_t)(mod.pattern_data_size >> 8);
+            pattern_sum = 0;
+            for (;;) {
+                pattern_sum_add(sector_buf, 256);
+                if (--pages == 0u) break;
+                if (fifo_read(sector_buf, 0)) goto fifo_failed;
+            }
+            pattern_sum_known = 1;
+        } else if (fifo_skip(mod.pattern_data_size - 256u)) goto fifo_failed;
     } else {
         cio_seek(mod.filename, sample_data_offset, SEEK_SET, &mod.pattern_bookmark);
     }

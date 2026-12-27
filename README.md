@@ -52,6 +52,8 @@ command frames, finds the next sector and shows the progress.
   It compares the first 256 pattern bytes with what the DOS reads before it goes on.
 - A PC folder that AspeQt or RespeQt shows as a disk is loaded without the FIFO, so put the MOD in an ATR image.
   Such a folder keeps one place in each file for all readers, and the DOS would lose its place.
+  `/F` tries the FIFO there all the same: it goes on in the file where the DOS is, and checks the patterns
+  that the DOS reads afterwards.
 - In every other case (another core, PCLink, a hard disk, 512-byte sectors, read errors), the CIO loader
   loads the samples as before, and the reason is on the screen.
 - The first 2 KB of sample RAM are for the copper: its context area, the program and two sector buffers.
