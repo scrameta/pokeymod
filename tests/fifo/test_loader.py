@@ -34,7 +34,7 @@ def load(disk, data, args, **k):
 
 
 def case(name, disk, data, use=True, arg='D1:MUSIC>AGEND.MOD', **k):
-    plain, want = load(disk, data, '/S ' + arg, divisor=k.get('divisor', 0))
+    plain, want = load(disk, data, '/S ' + arg, divisor=k.get('divisor', 0), **{x: k[x] for x in ('drive', 'sdx_device') if x in k})
     a, got = load(disk, data, arg, **k)
     used = 'SIO FIFO, POKEY' in a.text and 'read error' not in a.text
     assert used == use, a.text
@@ -44,6 +44,13 @@ def case(name, disk, data, use=True, arg='D1:MUSIC>AGEND.MOD', **k):
     note = '' if used else ' (%s)' % re.search(r'No SIO FIFO: (.*)|SIO FIFO: (read error)', a.text).group(0)
     print('%-34s same samples; plain %5s s, FIFO %5s s%s' % (name, *t, note), flush=True)
     return a
+
+
+def longboot(data):
+    """an ATR that has 256 bytes in sectors 1 to 3, too"""
+    d = disks.sparta(data)
+    for i in 1, 2, 3: d.s[i] = d.s[i] + bytes(range(128))
+    return d
 
 
 def folder(data):
@@ -73,6 +80,10 @@ CASES = {
     'onlyslow': lambda: case('high speed never works', disks.sparta(SMALL), SMALL, only_slow=True),
     'refused': lambda: case('sector 1 refused', disks.sparta(SMALL), SMALL, use=False, fault=lambda n: 'nak'),
     'noise': lambda: case('a byte of noise in each command', disks.sparta(SMALL), SMALL, noise=True),
+    'drive4': lambda: case('program from D2:, current drive D4:', disks.sparta(SMALL, path=('AGEND.MOD',)), SMALL, arg='AGEND.MOD',
+                           drive=4, sdx_device=2),
+    'drive4d': lambda: case('the same with "D:"', disks.sparta(SMALL, path=('AGEND.MOD',)), SMALL, arg='D:AGEND.MOD', drive=4, sdx_device=2),
+    'longboot': lambda: case('256 bytes in sector 1', longboot(SMALL), SMALL),
     'slow': lambda: case('drive at divisor 8', disks.sparta(SMALL), SMALL, divisor=8),
     'div2': lambda: case('drive at divisor 2', disks.sparta(MOD), MOD, divisor=2),
     'div3': lambda: case('drive at divisor 3', disks.sparta(MOD), MOD, divisor=3),

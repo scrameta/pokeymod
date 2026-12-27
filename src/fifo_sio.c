@@ -27,6 +27,7 @@
 #define REG_AUDC3   0xD205u
 #define REG_AUDF4   0xD206u
 #define REG_AUDC4   0xD207u
+#define REG_LEVEL   0xD20Bu         /* bytes in the FIFO, with SIOCTL_LEVEL */
 #define REG_SEROUT  0xD20Du
 #define REG_SKCTL   0xD20Fu
 /* the copper */
@@ -53,7 +54,6 @@
 #define SSKCTL      0x0232u
 #define DCB         ((uint8_t *)0x0300)
 #define SDX_FLAG    0x0700u     /* 'S' on SpartaDOS */
-#define SDX_DEVICE  0x0761u
 #define SDX_PATH    ((const char *)0x07A0)
 
 #define SIG_OK      (1u << COP_SIG_RX_OK)
@@ -77,6 +77,7 @@ static uint8_t  rx_buffer;
 /* the file */
 static uint8_t  spartados;          /* 1: sector maps, 0: links in the sectors */
 static uint8_t  dd;                 /* 256-byte sectors */
+static uint8_t  long_boot;          /* sectors 1 to 3 have 256 bytes, too: mostly they have 128 */
 static uint8_t  long_links;         /* MyDOS: 16-bit links without a file number */
 static uint8_t  file_number;        /* 0xFF: not known yet */
 static uint16_t next_sector;        /* the one after the last one ordered, 0 = no more */
@@ -96,7 +97,7 @@ static uint8_t  problem;
 #define PROBLEM_BYTES   2u          /* other bytes than the DOS reads */
 #define PROBLEM_READ    3u          /* rx_sector can't be read */
 #define PROBLEM_LINK    4u          /* rx_sector isn't part of the file */
-static char     reason[128];
+static char     reason[140];
 
 /* the conversion */
 static uint8_t  cv_busy, cv_shift, cv_adpcm;
@@ -316,7 +317,7 @@ static uint8_t os_command(uint8_t command, uint8_t n, uint8_t aux)
 
 static uint8_t is_long(uint16_t sector)
 {
-    return dd && sector > 3u;
+    return dd && (sector > 3u || long_boot);
 }
 
 static void order(void)
@@ -340,6 +341,7 @@ static void rx_start(uint16_t sector, uint8_t buffer)
 
 /* What went wrong at the last try. */
 static uint8_t failure;
+static uint8_t extra;               /* bytes that came after bad data */
 #define FAIL_NO_ACK     0u
 #define FAIL_NAK        1u
 #define FAIL_NO_DATA    2u
@@ -359,13 +361,15 @@ static uint8_t rx_finish(void)
         }
         while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
         POKE(REG_CKILL, 1);
+        /* Let the rest of a bad answer pass. RespeQt needs longer when it doesn't answer at all: it is at
+         * another speed then, waits 0.5 s for the end of each command, and changes after two of them. */
+        pause_frames(failure == FAIL_NO_ACK ? 28 : 10);
+        extra = PEEK(REG_LEVEL);
+        if (failure == FAIL_BAD_DATA && extra == 128u && !is_long(rx_sector)) dd = long_boot = 1;
         if (--n == 0u) {
             problem = PROBLEM_READ;
             return 1;
         }
-        /* Let the rest of a bad answer pass. RespeQt needs longer when it doesn't answer at all: it is at
-         * another speed then, waits 0.5 s for the end of each command, and changes after two of them. */
-        pause_frames(failure == FAIL_NO_ACK ? 28 : 10);
         order();
     }
 }
@@ -621,9 +625,10 @@ static uint8_t find_file(const char *path, const CioBookmark *bm, const uint8_t 
     static char full[128];
 
     if (PEEK(SDX_FLAG) == 'S') {
-        if ((PEEK(SDX_DEVICE) & 0x0Fu) == unit && !is_separator(*path) && *SDX_PATH
+        /* The path is the one that the kernel used last. That is mostly the current directory, but it can
+         * belong to another drive, so the main directory is next. */
+        if (!is_separator(*path) && *SDX_PATH
             && strlen(SDX_PATH) + strlen(path) < sizeof(full) - 1u) {
-            /* relative to the current directory */
             strcpy(full, SDX_PATH);
             strcat(full, ">");
             strcat(full, path);
@@ -649,10 +654,12 @@ static const char *explain_read(char *to)
 {
     static const char *const text[4] = { "no answer", "answer", "no data", "bad data" };
     uint8_t n = sprintf(to, "D%u sector %u: %s", unit, rx_sector, text[failure]);
-    if (failure == FAIL_NAK) {                      /* 'N' = $4E is a refusal, other bytes are noise */
-        uint8_t b;
-        ram_read(buffers[rx_buffer], &b, 1);
-        n += sprintf(to + n, " $%02X", b);
+    if (failure == FAIL_NAK || failure == FAIL_BAD_DATA) {
+        /* For "answer": 'N' = $4E is a refusal, other bytes are noise. For "bad data": the drive's error 'E' = $45,
+         * or the data. */
+        uint8_t b[2];
+        ram_read(buffers[rx_buffer], b, 2);
+        n += sprintf(to + n, " $%02X%02X+%u", b[0], b[1], extra);
     }
     sprintf(to + n, ", divisor %u", divisor);
     return reason;
@@ -704,8 +711,6 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     ++filename;
     if (*filename >= '1' && *filename <= '9') {
         unit = *filename++ - '0';
-    } else if (*filename == ':' && PEEK(SDX_FLAG) == 'S') {
-        unit = PEEK(SDX_DEVICE) & 0x0Fu;
     }
     if (*filename++ != ':') return "not a D: file";
 
@@ -721,6 +726,7 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     cur = 0;
     avail = 0;
     spartados = 0;
+    long_boot = 0;
     copper_on();
     serial_on();
 

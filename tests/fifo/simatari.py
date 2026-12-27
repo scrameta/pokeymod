@@ -15,12 +15,12 @@ COPPER_INSTR = 31e-6 / 96
 
 
 class Atari:
-    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False):
+    def __init__(self, xex, labels, disk, data, args, fifo_core=True, divisor=0, fault=None, latency=0.002, sdx=True, cwd='', respeqt=False, only_slow=False, noise=False, drive=1, sdx_device=None):
         self.m = m = ObservableMemory(); self.cpu = c = MPU(memory=m)
         self.disk, self.data, self.divisor, self.fault, self.latency, self.sdx = disk, data, divisor, fault, latency, sdx
         # AspeQt's and RespeQt's speed: it changes after two command frames that they can't read, and a read
         # of a frame takes up to 0.5 s
-        self.noise = noise; self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
+        self.drive = drive; self.noise = noise; self.only_slow = only_slow; self.respeqt = respeqt; self.fast = False; self.bad = 0; self.reading = 0.0
         self.fifo_core = fifo_core; self.extra = 0.0; self.text = ''; self.fpos = 0; self.is_open = False
         self.commands = 0; self.cio_bytes = 0; self.high_speed_ok = 0
         # the copper and the sample RAM
@@ -40,10 +40,11 @@ class Atari:
             m[a] = v & 255; m[a + 1] = v >> 8
         m[0x6A] = 0xC0; m[0x10] = 0xC0; m[0x232] = 0x13; m[0x52] = 0; m[0xD301] = 0xFF
         if sdx:
-            m[0x700] = ord('S'); m[0x701] = 0x43; m[0x761] = 1
+            m[0x700] = ord('S'); m[0x701] = 0x43; m[0x761] = sdx_device or drive
             for i, ch in enumerate(cwd): m[0x7A0 + i] = ord(ch)
         for i, ch in enumerate('MODLOAD ' + args + '\x9b'): m[0x600 + 63 + i] = ord(ch)
         for v in range(0xE450, 0xE460): m[v] = 0x60
+        m[0x603] = 0x4C; m[0x604] = 0x80; m[0x605] = 0x05; m[0x580] = 0x60
         i = 2
         while i < len(xex):                            # the XEX segments, without the INITs
             a, b = xex[i] | xex[i + 1] << 8, xex[i + 2] | xex[i + 3] << 8; i += 4
@@ -107,6 +108,7 @@ class Atari:
         if r == 0x1C: return 1
         if r == 0x0E:
             t = self.now(); return 0xFF ^ (0x10 if self.irqen & 0x10 and t >= self.txempty else 0) ^ (8 if t >= self.txdone else 0)
+        if r == 0x0B: self.ctime = max(self.ctime, self.now()); return self.level()
         if r == 0x86: self.quiet(); return self.ram[self.ptr]
         if r == 0x95: self.copper(); return (1 if self.cop.run_on else 0) | (0x40 if self.cop.queue else 0)
         if r == 0x9A: self.copper(); return self.sig
@@ -160,7 +162,7 @@ class Atari:
     def answer(self, f):
         self.commands += 1
         assert self.checksum(f[:4]) == f[4] and f[1] == 0x52
-        if f[0] != 0x31 or self.reg[4] not in (0x28, self.divisor if not self.only_slow else 0x28): return
+        if f[0] != 0x30 + self.drive or self.reg[4] not in (0x28, self.divisor if not self.only_slow else 0x28): return
         if self.respeqt:
             if self.now() < self.reading: return
             if self.fast != (self.reg[4] != 0x28):
@@ -191,7 +193,9 @@ class Atari:
             if cmd == 11:
                 s = [m[buf + i] for i in range(n)] if n else [c.a]
                 self.text += ''.join('\n' if b == 0x9B else chr(b & 127) for b in s)
-        elif cmd == 3: self.is_open = True; self.fpos = 0
+        elif cmd == 3:
+            name = ''.join(chr(m[buf + i]) for i in range(3)); assert name in ('D%d:' % self.drive, 'D:M'), name
+            self.is_open = True; self.fpos = 0
         elif cmd == 12: self.is_open = False
         elif cmd == 7:
             d = self.data[self.fpos:self.fpos + n]
@@ -222,6 +226,8 @@ class Atari:
         while c.pc != self.stop:
             if c.pc == 0xE456: self.cio()
             elif c.pc == 0xE459: self.sio()
+            elif c.pc == 0x0580:                    # ZCRNAME: the next parameter, with the current drive, in COMFNAM
+                for i, ch in enumerate('D%d:X\x9b' % self.drive): m[0x600 + 33 + i] = ord(ch)
             elif c.pc in (0x0500, 0x0600): self.text += '\n<exit>'; return self
             c.step()
             assert self.now() < limit, 'too long'

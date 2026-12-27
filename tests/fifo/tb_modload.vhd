@@ -136,7 +136,24 @@ begin
     poke(16#95#, 3); upload(PROG, ORG); upload(SECTOR, BUF0);
     poke(16#95#, 1); poke(16#9A#, 255);
     start(1, CVINIT, (0 => 1)); wait_sig(8, t);
-    start(0, RX, (BUF1 mod 256, BUF1 / 256, 16, 0));
+    -- a try that gets no answer, with the command frame as src/fifo_sio.c sends it, and then another
+    for try in 1 to 3 loop
+      poke(16#0F#, 16#23#);
+      for i in 0 to 4 loop
+        poke(16#0E#, 0); poke(16#0E#, 16#10#); poke(16#0D#, 16#31# + 17 * i);
+        loop peek(16#0E#, v); exit when v / 16 mod 2 = 0; end loop;
+      end loop;
+      loop peek(16#0E#, v); exit when v / 8 mod 2 = 0; end loop;
+      peek(16#0B#, v); if v /= 0 then report "bytes in the FIFO after sending: " & integer'image(v); end if;
+      poke(16#0F#, 16#13#); wait for 100 us;
+      peek(16#0B#, v); if v /= 0 then report "bytes in the FIFO after the switch: " & integer'image(v); end if;
+      ext(0, 0); poke(16#9A#, 7);
+      start(0, RX, (BUF1 mod 256, BUF1 / 256, 16, 0));
+      exit when try = 3;
+      wait for 700 us;
+      peek(16#9A#, v); if v /= 0 then report "FAIL: a signal without an answer, " & integer'image(v) severity error; bad := bad + 1; end if;
+      poke(16#99#, 1); wait for 100 us;
+    end loop;
     go <= true; t0 := now;
     start(1, CV, (BUF0 mod 256, BUF0 / 256, 0, DEST mod 256, DEST / 256));
     wait_sig(8, t); report "ADPCM of 256 samples while a sector arrives: " & integer'image((now - t0) / 1 us) & " us";
