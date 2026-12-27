@@ -81,8 +81,7 @@ static uint8_t  deaf;               /* 1: send_command() doesn't start the coppe
 static uint8_t  par[5];             /* a thread's parameters */
 
 /* the sector on its way */
-static uint8_t  rx_busy;            /* 1: ordered, 2: it is here (or has failed: rx_result) */
-static uint8_t  rx_result;
+static uint8_t  rx_busy;
 static uint16_t rx_sector;
 static uint8_t  rx_buffer;
 
@@ -183,9 +182,8 @@ static uint8_t wait_cv(void)
     return wait_signal(SIG_CV, 50) == 0u;
 }
 
-/* Copy from sample RAM. Only while both threads are stopped: up to and including the core of December 2026,
- * the 6502 gets a wrong byte if it reads RAMDATA just after the copper has written to the RAM. A thread
- * that waits for bytes writes all the time, so that is one read in five. */
+/* Copy from sample RAM. Only while thread 1 is stopped. Thread 0 may run: that needs a core with
+ * atari_xl_fpga's PR 23, as older ones give wrong bytes just after the copper has written to the RAM. */
 static void ram_read(uint16_t a, uint8_t *to, uint8_t n)
 {
     do {
@@ -293,7 +291,7 @@ static void send_command(uint8_t command, uint16_t aux)
 
     SEI();                              /* the serial IRQs are polled here */
     POKE(PBCTL, 0x34);                  /* COMMAND */
-    lines(8);
+    lines(16);                          /* 2 ms: AspeQt and RespeQt drop what comes before they see COMMAND */
     POKE(REG_SKCTL, SKCTL_SEND);
     for (i = 0; i < 5u; i++) {
         POKE(REG_POKEY_IRQEN, 0x00);
@@ -358,7 +356,11 @@ static void rx_start(uint16_t sector, uint8_t buffer)
 }
 
 /* What went wrong at the last try. */
-static uint16_t sectors, retries;   /* so far */
+static uint16_t sectors;            /* so far */
+static uint8_t retries[4];          /* so far, by failure, */
+#define RETRIES_KEPT 8u
+static uint16_t retry_at[RETRIES_KEPT]; /* and the sectors of the first of them */
+static uint8_t retry_count;
 static uint8_t failure;
 static uint8_t extra;               /* bytes that came after bad data, */
 static uint8_t tail[4];             /* and the first of them */
@@ -370,10 +372,6 @@ static uint8_t tail[4];             /* and the first of them */
 static uint8_t rx_finish(void)
 {
     uint8_t n, s;
-    if (rx_busy == 2u) {
-        rx_busy = 0;
-        return rx_result;
-    }
     rx_busy = 0;
     for (n = tries; ; ) {
         s = wait_signal(SIG_ACK | SIG_BAD, 8);
@@ -389,8 +387,9 @@ static uint8_t rx_finish(void)
         while (PEEK(REG_CCTRL) & CCTRL_LATCH) { }
         POKE(REG_CKILL, 1);
         /* Let the rest of a bad answer pass. RespeQt needs longer when it doesn't answer at all: it is at
-         * another speed then, waits 0.5 s for the end of each command, and changes after two of them. */
-        pause_frames(failure == FAIL_NO_ACK ? 28 : 10);
+         * another speed then, waits 0.5 s for the end of each command, and changes after two of them. But if
+         * the drive has been answering, it has just missed this command: the first retry can be quick. */
+        pause_frames(failure != FAIL_NO_ACK ? 10 : sectors && n == tries ? 2 : 28);
         extra = PEEK(REG_LEVEL);
         if (failure == FAIL_BAD_DATA && extra == 128u && !is_long(rx_sector)) dd = long_boot = 1;
         if (--n == 0u) {
@@ -398,17 +397,10 @@ static uint8_t rx_finish(void)
             problem = PROBLEM_READ;
             return 1;
         }
-        ++retries;
+        ++retries[failure];
+        if (retry_count < RETRIES_KEPT) retry_at[retry_count++] = rx_sector;
         order();
     }
-}
-
-/* Wait for a sector that is on its way, so that thread 0 is stopped. rx_finish() gives the result later. */
-static void rx_settle(void)
-{
-    if (rx_busy != 1u) return;
-    rx_result = rx_finish();
-    rx_busy = 2;
 }
 
 /* Forget a sector that is on its way. */
@@ -522,7 +514,6 @@ static uint8_t read_bytes(uint8_t *to, uint8_t n)
         while (avail == 0u) if (advance()) return 1;
         k = left < avail ? left : avail;
         if (wait_cv()) return 1;
-        rx_settle();
         ram_read(buffers[cur] + offset, to, (uint8_t)k);
         to += k;
         left -= k;
@@ -786,7 +777,9 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
     avail = 0;
     spartados = 0;
     long_boot = 0;
-    sectors = retries = 0;
+    sectors = 0;
+    memset(retries, 0, sizeof retries);
+    retry_count = 0;
     copper_on();
     serial_on();
 
@@ -910,12 +903,19 @@ uint16_t fifo_written(void)
 
 void fifo_close(void)
 {
+    uint8_t i;
     if (!is_open) return;
     is_open = 0;
     wait_cv();
     rx_drop();
     POKE(REG_CCTRL, CCTRL_STOPALL);
     ram_read(STRAYS, tail, 2);
-    printf("SIO FIFO: %u sectors, %u retries,\n%u stray bytes\n", sectors, retries, tail[0]);
+    printf("SIO FIFO: %u sectors, %u stray bytes\nRetries: %u no answer, %u refused,\n %u no data, %u bad data\n",
+           sectors, tail[0], retries[0], retries[1], retries[2], retries[3]);
+    if (retry_count) {
+        printf(" at");
+        for (i = 0; i < retry_count; i++) printf(" %u", retry_at[i]);
+        printf("\n");
+    }
     serial_off();
 }

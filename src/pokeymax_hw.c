@@ -52,6 +52,7 @@ uint8_t pokeymax_detect(void)
 
 void pokeymax_init(void)
 {
+    uint8_t ch;
     pokeymax_ram_ptr = 0;
     pokeymax_dma_shadow   = 0x00;
     pokeymax_irqen_shadow = 0x00;
@@ -65,7 +66,14 @@ void pokeymax_init(void)
     POKE(REG_COVOX_CH2, 128);
     POKE(REG_COVOX_CH3, 128);
     POKE(REG_COVOX_CH4, 128);
-
+    /* A channel's counter runs, and takes sample RAM cycles, even while its DMA is off. The reset value 0 is the
+     * worst, so give each the longest period: 1 ms. It matters while the copper loads samples. */
+    for (ch = 1; ch <= 4u; ch++) {
+        POKE(REG_CHANSEL, ch);
+        POKE(REG_VOL,  0);
+        POKE(REG_PERL, 0xFF);
+        POKE(REG_PERH, 0x0F);
+    }
 }
 
 uint16_t pokeymax_alloc(uint16_t bytes)

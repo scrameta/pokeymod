@@ -62,8 +62,7 @@ rx_sector:
         CALL rewind
         LDA  R2
         STA  RXCNT
-@block: WAITCLR LEVEL, $F0      ; until 16 bytes are there. Twice, as LEVEL has been seen too high
-        WAITCLR LEVEL, $F0      ; at divisor 0 on hardware, and an empty FIFO gives its last byte again
+@block: WAITCLR LEVEL, $F0      ; until 16 bytes are there
         LDA  #16
         STA  SUM
         LOCK
@@ -71,7 +70,6 @@ rx_sector:
         DJNZ @store, SUM
         UNLOCK
         DJNZ @block, RXCNT
-        WAITCLR LEVEL, $FF
         WAITCLR LEVEL, $FF
         STORE SERIN             ; the checksum, after the data
 
@@ -96,7 +94,6 @@ rx_bad: SIGNAL SIG_RX_BAD
         STOP
 
 status: CALL rewind             ; one byte from the drive -> ACC (the data overwrites it later)
-        WAITCLR LEVEL, $FF
         WAITCLR LEVEL, $FF
         STORE SERIN
         CALL rewind

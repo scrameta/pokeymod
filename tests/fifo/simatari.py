@@ -124,7 +124,6 @@ class Atari:
         if r == 0x0B: self.copper(); self.ctime = max(self.ctime, self.now()); return self.level()
         if r == 0x86:
             self.quiet()
-            assert not self.cop.running, 'the 6502 reads sample RAM while the copper runs'     # wrong bytes on the core
             return self.peek()
         if r == 0x95: self.copper(); return (1 if self.cop.run_on else 0) | (0x40 if self.cop.queue else 0)
         if r == 0x9A: self.copper(); return self.sig

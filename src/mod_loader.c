@@ -176,6 +176,7 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
 
     start_frame = frames();
     ram_size = POKEYMAX_RAM_SIZE;
+    pokeymax_init();                    /* also stops the channels that the last MOD has left */
     if (try_fifo) {
         const char *why;
         if (cio_read(sector_buf, 256) != 256) return 1;
@@ -422,7 +423,6 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
 
     sample_data_offset = mod.pattern_data_offset
                        + mod.pattern_data_size;
-    pokeymax_init();
     if (fifo) {
         pokeymax_ram_ptr = fifo_ram_base();
         /* fifo_open() has read 256 bytes from the start of the patterns */

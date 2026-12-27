@@ -57,7 +57,9 @@ command frames, finds the next sector and shows the progress.
 - The first 2 KB of sample RAM are for the copper: its context area, the program and two sector buffers.
   Samples start at `$0800`, and a MOD with more than 62 KB of samples gets ADPCM. `/S` loads without the
   copper and leaves samples all 64 KB.
+- It needs a core with the shared bus fixes (atari_xl_fpga PR 23, December 2026). Older ones give wrong bytes.
 - The patterns still load through CIO.
+- At the end it says how many commands it had to send again and why, and the first 8 of those sectors.
 - The speed set-up is in one place, `serial_on()` in `src/fifo_sio.c`.
 
 `make copper` assembles the copper program after a change. `make test-fifo` compares its sample data with
