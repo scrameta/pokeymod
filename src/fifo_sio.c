@@ -696,6 +696,13 @@ const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t
         rx_start(360, 1);
         if (rx_finish()) goto no_answer;
         ram_read(buffers[1], map, 128);
+        /* A PC folder that AspeQt or RespeQt shows as a disk: nothing is in use, though there are files. It
+         * keeps one place in each file, and gives the data there for almost any sector number. So the
+         * DOS, which reads the patterns later, would lose its place if the copper read the file. */
+        if (map[3] == 0u && map[4] == 0u && map[10] == 0x7Fu && map[11] == 0xFFu) {
+            fifo_close();
+            return "D: is a PC folder,\nuse a disk image (ATR)";
+        }
         long_links = map[0] != 2u;
         root = 361;
     }

@@ -13,6 +13,9 @@
 #include "adpcm.h"
 #include "cio_file.h"
 #include "fifo_sio.h"
+#ifdef __CC65__
+#include "mod_pattern_bank_loader.h"
+#endif
 
 // TODO remove all printf
 
@@ -165,6 +168,11 @@ static uint8_t load_file(const char *filename, uint8_t try_fifo)
     mod.pattern_data_offset = cio_tell();
     cio_note(&mod.pattern_bookmark);  // save position for pattern loader
     mod.pattern_data_size = (uint32_t)mod.num_patterns * (uint32_t)PAT_BYTES;
+
+#ifdef __CC65__
+    /* the DOS has read some of the file now, so its buffers can be told from free RAM */
+    if (find_pattern_ram()) return 1;
+#endif
 
     start_frame = frames();
     ram_size = POKEYMAX_RAM_SIZE;

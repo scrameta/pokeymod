@@ -71,11 +71,14 @@ int main(int argc, char *argv[])
     }
 
     sdx_resolve_path(filename, resolved, 64);
+    patterns_before_dos();
     if (app_loader_run(resolved, 1u) != 0u) {
         quit_to_dos();
     }
 
-    load_patterns_to_banks();
+    if (load_patterns_to_banks()) {
+        quit_to_dos();
+    }
 
     if (wait_key) {
         printf("\nPress a key\n");

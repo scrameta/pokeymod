@@ -48,7 +48,10 @@ command frames, finds the next sector and shows the progress.
 
 - It reads the sectors itself, past the DOS, at the speed the drive asks for (SIO command `$3F`; divisor 0
   is 127 kbps). It finds the file on SpartaDOS disks with 128 or 256-byte sectors, and on DOS 2 and
-  MyDOS disks (through NOTE when another DOS than SpartaDOS runs). It compares the first 256 pattern bytes with what the DOS reads before it goes on.
+  MyDOS disks (through NOTE when another DOS than SpartaDOS runs).
+  It compares the first 256 pattern bytes with what the DOS reads before it goes on.
+- A PC folder that AspeQt or RespeQt shows as a disk is loaded without the FIFO, so put the MOD in an ATR image.
+  Such a folder keeps one place in each file for all readers, and the DOS would lose its place.
 - In every other case (another core, PCLink, a hard disk, 512-byte sectors, read errors), the CIO loader
   loads the samples as before, and the reason is on the screen.
 - The first 2 KB of sample RAM are for the copper: its context area, the program and two sector buffers.
@@ -59,7 +62,8 @@ command frames, finds the next sector and shows the progress.
 
 `make copper` assembles the copper program after a change. `make test-fifo` compares its sample data with
 the 6502 encoder's, on the core's copper model and VHDL (needs atari_xl_fpga beside this repo, and GHDL);
-`tests/fifo/test_loader.py` runs `modload.xex` on a simulated Atari with a disk drive.
+`tests/fifo/test_loader.py` runs `modload.xex` on a simulated Atari with a disk drive,
+and `tests/fifo/test_patterns.py` checks where the patterns go.
 
 ### FIFO.XEX: the SIO FIFO for all programs
 
@@ -238,11 +242,15 @@ Order:   3 / 16   Row: 42/64   BPM: 125  Speed: 6
 
 ### 64KiB vs 48KiB status
 
-From the current code:
-- **48KiB support is implemented** by using reserved high RAM at `$7C00-$8BFF` as the first
-  4KiB pattern slice.
-- **64KiB/expanded support is also implemented** via the banked `$4000-$7FFF`
-  pattern window for additional slices.
+Patterns are 1 KiB each and go to these places, in this order:
+
+- 12 KiB of main RAM above the program.
+- 12 KiB under the OS ROM (64 KiB machines).
+- The 16 KiB banks at `$4000-$7FFF` (extended RAM, PORTB bits 2, 3, 5 and 6), up to 80 slots of 4 KiB in all.
+
+The loader checks which of them the machine has (`src/ram_check.s`), and leaves out RAM that changes while the
+DOS reads the file, as the DOS has its buffers there. SpartaDOS X uses the RAM under the OS with `USE OSRAM`, and
+a bank with `USE BANKED`. If the patterns don't fit, it says so and goes back to the DOS. It can't see a RAM disk.
 
 Sample data is streamed to PokeyMAX RAM during load and not kept in 6502 RAM,
 so sample data size is limited only by the 42KB PokeyMAX block RAM.

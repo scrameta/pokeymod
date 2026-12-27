@@ -46,6 +46,12 @@ def case(name, disk, data, use=True, arg='D1:MUSIC>AGEND.MOD', **k):
     return a
 
 
+def folder(data):
+    """the VTOC that AspeQt and RespeQt make up for a folder"""
+    d = disks.dos2(data, sdx=True); d.s[360][:] = bytes([2, 707 & 255, 707 >> 8] + [0] * 7 + [0x7F] + [0xFF] * 89 + [0] * 28)
+    return d
+
+
 SMALL = make([5000, 300, 2, 9999 // 2 * 2, 4096], loops=[(0, 2), (100, 200), (0, 2), (1234, 777 * 2)])
 HUGE = make([30001 * 2, 60000, 20000, 40002, 510, 3334], loops=[(0, 2), (30002, 20006), (6, 19994), (0, 40002)])
 r = random.Random(1)
@@ -58,6 +64,7 @@ CASES = {
     'sdxmydos': lambda: case('MyDOS folders under SpartaDOS X', disks.dos2(SMALL, True, True, ('A', 'B.DIR', 'X.MOD'), True), SMALL,
                              arg='X.MOD', cwd='>A>B.DIR'),
     'path': lambda: case('path with ".." and wildcards', disks.sparta(SMALL), SMALL, arg='D1:..>MUS*>A?EN*.M*', cwd='>MUSIC>'),
+    'folder': lambda: case('PC folder as a disk', folder(SMALL), SMALL, use=False, arg='D1:X.MOD'),
     'noname': lambda: case('name not on the disk', disks.sparta(SMALL), SMALL, use=False, arg='D1:NOT.MOD'),
     'huge': lambda: case('190K: ADPCM and averaging', disks.sparta(HUGE), HUGE),
     'cwd': lambda: case('current directory', disks.sparta(SMALL), SMALL, arg='AGEND.MOD', cwd='>MUSIC'),

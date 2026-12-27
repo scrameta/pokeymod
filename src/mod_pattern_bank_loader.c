@@ -15,6 +15,8 @@ static PIADef PIA;
 #include "mod_app.h"
 #include "mod_struct.h"
 #include "memcpy_banked.h"
+#include "mod_pattern_bank_loader.h"
+#include "ram_check.h"
 
 #pragma bss-name(push, "LOWBSS")
 static char buffer[1024];
@@ -26,71 +28,86 @@ static char buffer[1024];
 //static char pattern_buffer3[4096];
 //#pragma bss-name(pop)
 
-void load_patterns_to_banks()
-{
-    // We need to tell the player where the patterns are and load them maybe
-    /* Where we store the data in ram in 4k chunks: XL banks, under OS or main ram */
-    /*
-    uint8_t  banks;
-    uint8_t  pattern_portb[8];
-    uint16_t pattern_bank_addr[8];
-    uint8_t pattern_row_buf[MOD_CHANNELS*4];*/
-    uint8_t i;
-    uint8_t f_ok;
-    uint32_t pattern_data_pos;
-    uint8_t pattern_base=0;
-    uint8_t * internal_ram_base=0;
-    uint8_t no_os_portb=0x72;
-    uint8_t val=0;
+#ifdef __CC65__
+static uint16_t first_sums[RAM_PARTS];
 
-    // Something stupid to start with
+void patterns_before_dos(void)
+{
+    ram_scan();
+    memcpy(first_sums, ram_sums, sizeof(first_sums));
+}
+#endif
+
+static uint8_t slots;
+
+/* One more 4K for patterns */
+static void add_slot(uint8_t portb, uint16_t addr)
+{
+    if (slots >= sizeof(mod.pattern_portb)) return;
+    mod.pattern_portb[slots] = portb;
+    mod.pattern_bank_addr[slots] = (uint8_t *)addr;
+    ++slots;
+}
+
+/* Tell the player where the patterns are, in 4K slots: first the 12K of main RAM above the program, then
+ * the RAM under the OS, then the banks. Returns 1 if they don't fit. */
+uint8_t find_pattern_ram(void)
+{
+    uint8_t i, j;
+    uint8_t dos_ram = 0;
+
+    slots = 0;
     mod.banks = mod.pattern_data_size>>12;
-    if (mod.pattern_data_size&0x0fff) mod.banks+=1;   
+    if (mod.pattern_data_size&0x0fff) mod.banks+=1;
 
 #ifdef __CC65__
-    /* Bank 0 uses reserved high RAM at $7C00-$8BFF.
-       Then behind the OS
-       Remaining banks use the normal 4x4KiB $4000-$7FFF bank window. */
-    internal_ram_base= 1+ *(uint16_t *)(0xe); //reserved 12k after app
-
-    // 12KB RAM in 48KB systems
-    mod.pattern_portb[pattern_base] = 0xFF;
-    mod.pattern_bank_addr[pattern_base] = internal_ram_base;
-    mod.pattern_portb[pattern_base+1] = 0xFF;
-    mod.pattern_bank_addr[pattern_base+1] = internal_ram_base+4096;
-    mod.pattern_portb[pattern_base+2] = 0xFF;
-    mod.pattern_bank_addr[pattern_base+2] = internal_ram_base+8192;
-    pattern_base += 3;
-
-    // OS = 0xc000 to 0xffff 
-    // Hardware = 0xd000 to 0xd7ff
-    // So we can use (4k chunks): 0xc000 to 0xcfff, 0xd800 to 0xe7ff, 0xe800 to 0xf7ff
-    // 0x2f4 is chbase, normally E0 -> this will blip out from time to time
-    // Copy chset fom 0xE0 to 0xf8 
-    // memcpy_banked(0xf800, 0xe000, 1024, no_os_portb, PIA.portb, 0x40);
-    memcpy_banked(0xf800, 0xe000, 10, no_os_portb, PIA.portb, 0x40);
-    memcpy_banked(&val, 0xf809, 1, no_os_portb, PIA.portb, 0x40);
-    if (val==0x18)
     {
-	printf("Detected 64KB\n");
-        mod.pattern_portb[pattern_base] = no_os_portb;
-        mod.pattern_bank_addr[pattern_base] = 0xc000;
-        mod.pattern_portb[pattern_base+1] = no_os_portb;
-        mod.pattern_bank_addr[pattern_base+1] = 0xd800;
-        mod.pattern_portb[pattern_base+2] = no_os_portb;
-        mod.pattern_bank_addr[pattern_base+2] = 0xe800;
-        pattern_base += 3;
+        uint16_t main_ram = 1 + *(uint16_t *)(0xe); //reserved 12k after app
+        for (i = 0; i < 3u; i++) add_slot(0xFF, main_ram + ((uint16_t)i << 12));
+    }
+
+    ram_find();
+    ram_scan();
+    for (i = 0; i < RAM_PARTS; i++) {
+        if (!ram_there[i]) continue;
+        if (ram_sums[i] != first_sums[i]) {     /* the DOS has written there */
+            dos_ram |= i ? 2u : 1u;
+            continue;
+        }
+        if (i == 0u) {
+            // OS = 0xc000 to 0xffff, with the hardware at 0xd000 to 0xd7ff
+            // 0x2f4 is chbase, normally E0 -> this will blip out from time to time
+            add_slot(ram_portb[0], 0xc000);
+            add_slot(ram_portb[0], 0xd800);
+            add_slot(ram_portb[0], 0xe800);
+        } else {
+            for (j = 0; j < 4u; j++) add_slot(ram_portb[i], 0x4000 + ((uint16_t)j << 12));
+        }
+    }
+#else
+    for (i = 0; i < 64u; i++) {
+        j = i >> 2;
+        add_slot(0x83 | ((j & 0x03) << 2) | ((j & 0x0c) << 3), 0x4000 + ((uint16_t)(i & 3u) << 12));
     }
 #endif
 
-    // Then bank switching
-    // TODO detect banks -- I need to have a val to compare with? So I need to be able to write to 0x4000 to 0x7fff somewhere
-    for (i=pattern_base;i<(64+pattern_base);++i)
-    {
-        uint8_t j = (uint8_t)(i - pattern_base);
-        mod.pattern_portb[i] = 0x83 | (j&0x0c) |((j&0x30)<<1);
-        mod.pattern_bank_addr[i] = (uint8_t *)(0x4000 + ((j&0x03)<<12));
+    printf("Pattern RAM: %uK of %uK\n", (unsigned)mod.banks * 4u, (unsigned)slots * 4u);
+    if (dos_ram & 1u) printf("The DOS uses the RAM under the OS\n");
+    if (dos_ram & 2u) printf("The DOS uses a RAM bank\n");
+    if (mod.banks > slots) {
+        printf("Not enough RAM for the patterns.\n");
+        return 1;
     }
+    return 0;
+}
+
+uint8_t load_patterns_to_banks(void)
+{
+    uint8_t i;
+    uint8_t f_ok;
+    uint32_t pattern_data_pos;
+
+    if (find_pattern_ram()) return 1;
 
     // Load the pattern data
     f_ok = cio_open(mod.filename)==0;
@@ -129,5 +146,5 @@ void load_patterns_to_banks()
 
         cio_close();
     }
+    return !f_ok;
 }
-
