@@ -56,8 +56,8 @@ command frames, finds the next sector and shows the progress.
 - In every other case (another core, PCLink, a hard disk, 512-byte sectors, read errors), the CIO loader
   loads the samples as before, and the reason is on the screen.
 - The first 2 KB of sample RAM are for the copper: its context area, the program and two sector buffers.
-  Samples start at `$0800`, and a MOD with more than 62 KB of samples gets ADPCM. `/S` loads without the
-  copper and leaves samples all 64 KB.
+  Samples start at `$0800`, and a MOD with more than 62 KB of samples gets ADPCM. `/S` loads and plays without
+  the copper and leaves samples all 64 KB.
 - It needs a core with the shared bus fixes (atari_xl_fpga PR 23, December 2026). Older ones give wrong bytes.
 - The patterns still load through CIO.
 - At the end it says how many commands it had to send again and why, and the first 8 of those sectors.
@@ -67,6 +67,25 @@ command frames, finds the next sector and shows the progress.
 the 6502 encoder's, on the core's copper model and VHDL (needs atari_xl_fpga beside this repo, and GHDL);
 `tests/fifo/test_loader.py` runs `modload.xex` on a simulated Atari with a disk drive,
 and `tests/fifo/test_patterns.py` checks where the patterns go.
+
+### Playing with the copper
+
+On a core with the copper and 64 KB of sample RAM, the copper plays the MOD (`copper/modplay.cop`), whichever way
+the samples were loaded. In simulation, agend.mod takes 0.4% of the 6502's time with it, and 15.3% without.
+
+- Each channel is a copper thread, and a copper tick is a MOD tick. The threads do the notes, finetune, loops, and
+  the effects on pitch and volume, and write to the sample engine.
+- The 6502 has one short IRQ a row (`src/cop_row.s`). It copies the 16 bytes of the next row and the speed
+  into sample RAM, a whole row ahead. It also looks after the song's position and the tempo
+  (effects B, D, E6, EE and F; `src/cop_player.c`). There is no VBI work and there are no sample-end IRQs.
+  The background colour changes while the IRQ runs, as in the 6502 player.
+- The program and its tables are in the first 2 KB of sample RAM, so samples start at `$0800`.
+- It needs a core with the shared bus fixes, as the loader does (atari_xl_fpga PR 23, December 2026).
+- `/6` plays with the 6502 as before, and so does `/T`. `/S` does without the copper altogether and has all
+  64 KB for samples. Without a copper the 6502 plays.
+
+`make test-player` compares it, tick by tick, with a player in Python (`tests/player/test_player.py`: needs py65
+and atari_xl_fpga beside this repo), and runs the copper program on the core's VHDL (needs GHDL, too).
 
 ### FIFO.XEX: the SIO FIFO for all programs
 
@@ -130,7 +149,9 @@ Uses ProTracker BPM model:
 - **Ticks per second** = BPM × 24 / 60
 - **VBI per tick** = VBI_Hz / ticks_per_second
 
-The player detects PAL/NTSC at start-up and an 8.8 fixed-point accumulator fires ticks at the correct sub-VBI rate for non-standard BPMs.
+With the copper, its tick period is one MOD tick: 39000 / BPM scan lines on PAL, 39250 / BPM on NTSC.
+
+With the 6502, the player detects PAL/NTSC at start-up and an 8.8 fixed-point accumulator fires ticks at the correct sub-VBI rate for non-standard BPMs.
 
 At 125 BPM / speed 6 / PAL 50Hz: exactly 1 VBI per tick (classic ProTracker timing). For speed-only legacy modules, the loader defaults to PAL tempo; pass `/N` if the module was authored for NTSC VBlank timing.
 
@@ -145,6 +166,10 @@ At 125 BPM / speed 6 / PAL 50Hz: exactly 1 VBI per tick (classic ProTracker timi
 | `2xx` | Slide down (portamento down) | Per-tick period increase |
 | `3xx` | Tone portamento | Slide to target note |
 | `4xy` | Vibrato | Sine table, speed x, depth y |
+| `5xy` | Tone portamento + volume slide | |
+| `6xy` | Vibrato + volume slide | |
+| `Axy` | Volume slide | |
+| `Bxx` | Position jump | |
 | `Cxx` | Set volume | 0–64 |
 | `Dxx` | Pattern break | Jump to next order, row xx |
 | `E1x` | Fine slide up | |
@@ -159,13 +184,9 @@ At 125 BPM / speed 6 / PAL 50Hz: exactly 1 VBI per tick (classic ProTracker timi
 | `Fxx` | Set speed/BPM | x<32 = speed, x≥32 = BPM |
 
 **Not yet implemented** (future work):
-- `5xx` Tone portamento + volume slide
-- `6xx` Vibrato + volume slide
 - `7xx` Tremolo
 - `8xx` Set panning (not applicable to PokeyMAX fixed stereo)
 - `9xx` Set sample offset
-- `Axx` Volume slide
-- `Bxx` Position jump
 
 ---
 
@@ -226,7 +247,8 @@ Copy `modplay.xex` to your Atari (via SIO2PC, AtariMax, etc.) or include in an A
 X modplay.xex myfile.mod
 X modplay.xex /N myfile.mod       # speed-only legacy module authored for NTSC VBlank timing
 X modplay.xex /T myfile.mod       # use POKEY timer IRQ for BPM ticks instead of VBI
-X modplay.xex /S myfile.mod       # load samples with plain SIO, without FIFO and copper
+X modplay.xex /6 myfile.mod       # play with the 6502 instead of the copper
+X modplay.xex /S myfile.mod       # load with plain SIO and play with the 6502, without FIFO and copper
 X modplay.xex /W myfile.mod       # wait for a key after loading, to read the loading time
 X modplay.xex /?                  # show option help
 
@@ -290,6 +312,8 @@ src/
   player_main.c     Player entry (`modply.xex`)
   all_main.c        Monolithic entry (`modplay2.xex`)
   fifo_sio.c        Sample loading through the SIO FIFO and the copper
+  cop_player.c      Playing with the copper: start, stop, song position, tempo
+  cop_row.s         ... its IRQ, which hands over the rows
   app_loader.c      Loader stage (hardware detect + MOD load + summaries)
   app_player_core.c Core embedding hooks (VBI/IRQ/main service, start/stop)
   app_player.c      Optional full interactive loop wrapper (status/keys/VBI install)

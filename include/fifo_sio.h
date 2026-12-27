@@ -21,7 +21,10 @@
  * Returns 0 if it can be used, or else a reason to print. */
 const char *fifo_open(const char *filename, const CioBookmark *bm, const uint8_t *check, uint16_t len);
 
-/* The first sample RAM address that is free for samples while the copper loads. */
+/* The core can play the MOD with the copper (cop_player.h). */
+uint8_t copper_can_play(void);
+
+/* The first sample RAM address that is free for samples while the copper loads or plays. */
 uint16_t fifo_ram_base(void);
 
 /* The POKEY divisor in use: 0 = 127 kbps */

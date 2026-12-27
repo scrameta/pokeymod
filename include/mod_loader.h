@@ -27,6 +27,10 @@ void mod_set_timer_timing(uint8_t enabled);
  * through CIO (0). Call before mod_load(). */
 void mod_set_fifo_loading(uint8_t enabled);
 
+/* Play with the copper where the core has one (the default), or always with the 6502. Without FIFO loading, or
+ * with timer timing, the 6502 plays. */
+void mod_set_copper_player(uint8_t enabled);
+
 /*
  * mod_file_close()
  * Close the MOD file (call after playback ends).

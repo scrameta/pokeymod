@@ -18,10 +18,11 @@
 
 static void usage(void)
 {
-    printf("Usage: modplay.xex [/N] [/T] [/S] [/W] [modfile]\n");
+    printf("Usage: modplay [/N] [/6] [/T] [/S] [/W]\n               [modfile]\n");
     printf("  /N  legacy NTSC speed-only tempo\n");
-    printf("  /T  POKEY timer IRQ tick timing\n");
-    printf("  /S  plain SIO, without FIFO and copper\n");
+    printf("  /6  the 6502 plays, not the copper\n");
+    printf("  /T  the same, POKEY timer IRQ timing\n");
+    printf("  /S  no FIFO and copper at all\n");
     printf("  /W  wait for a key after loading\n");
     printf("  /?  show this help\n");
 }
@@ -55,6 +56,8 @@ int main(int argc, char *argv[])
             mod_set_legacy_tempo_pal(0u);
         } else if (is_option(argv[i], 'T')) {
             mod_set_timer_timing(1u);
+        } else if (is_option(argv[i], '6')) {
+            mod_set_copper_player(0u);
         } else if (is_option(argv[i], 'S')) {
             mod_set_fifo_loading(0u);
         } else if (is_option(argv[i], 'W')) {

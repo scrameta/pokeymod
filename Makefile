@@ -28,8 +28,8 @@ LOADER_C = src/mod_loader.c src/app_loader.c src/mod.c src/mod_default_progress_
 LOADER_S = src/fifo_code.s src/ram_check.s src/memcpy_banked.s src/adpcm_encode_block_asm.s
 
 PLAYER_C = src/app_player.c src/app_player_core.c src/modplayer.c src/chan_base.c \
-           src/pokeymax_hw.c src/tables.c src/mod_pattern_bank.c src/mod.c
-PLAYER_S = src/vbi_handler.s src/loop_handler_irq.s src/memcpy_banked.s
+           src/pokeymax_hw.c src/tables.c src/mod_pattern_bank.c src/mod.c src/cop_player.c
+PLAYER_S = src/cop_row.s src/vbi_handler.s src/loop_handler_irq.s src/memcpy_banked.s
 
 LOADPLAY_C = src/mod_pattern_bank.c src/mod_loader.c src/app_loader.c src/mod.c src/mod_default_progress_plugin.c src/mod_pattern_bank_loader.c \
            $(SHARED_C) src/app_player.c src/app_player_core.c src/modplayer.c src/chan_base.c src/cio_file.c src/cio_call.s \
@@ -54,10 +54,12 @@ TEST56_COMPAT_S = src/loop_handler_irq_compat.s
 
 #all: modplay.xex modload.xex modply.xex test2.xex test3.xex test3ad.xex test4.xex test5.xex test6.xex test7.xex test8.xex 
 all: modplay.xex modload.xex modply.xex fifo.xex fifotest.xex test2.xex test3.xex test3ad.xex test4.xex test5.xex 
-.PHONY: all player test2 test3 test3-adpcm test4 test5 test6 test7 test8 test9 test9b test10 test11 test-adpcm-linux copper test-fifo clean
+.PHONY: all player test2 test3 test3-adpcm test4 test5 test6 test7 test8 test9 test9b test10 test11 test-adpcm-linux copper test-fifo test-player clean
 
-# The FIFO loader's copper program. Its header is in git, so this needs Python only after a change.
-copper: include/modload_cop.h include/fifotest_cop.h
+# The copper programs of the FIFO loader and the player. Their headers are in git, so this needs Python only after a change.
+copper: include/modload_cop.h include/fifotest_cop.h include/modplay_cop.h
+include/modplay_cop.h: copper/modplay.cop tools/cop2h.py tools/copasm.py
+	python3 tools/cop2h.py copper/modplay.cop $@ PLAY play silence s_start s_loop s_vol s_fine s_shift s_mode
 include/fifotest_cop.h: copper/fifotest.cop tools/cop2h.py tools/copasm.py
 	python3 tools/cop2h.py copper/fifotest.cop $@ TEST log_level log_now take take_64
 include/modload_cop.h: copper/modload.cop tools/cop2h.py tools/copasm.py
@@ -69,12 +71,17 @@ test-fifo: include/modload_cop.h
 	python3 tests/fifo/test_convert.py $(POKEYV2)/copper_tools
 	tests/fifo/run_vhdl.sh $(POKEYV2)
 
+# The copper player against a player in Python, and on the VHDL
+test-player: modply.xex
+	PYTHONPATH=$(POKEYV2)/copper_tools:$$PYTHONPATH python3 tests/player/test_player.py
+	tests/player/run_vhdl.sh $(abspath $(POKEYV2))
+
 modload.xex: include/modload_cop.h $(LOADER_C) $(LOADER_S)
 	cl65 $(CFLAGSLOAD) -t $(TARGET) -m modload.map \
 	     -o modload.xex src/loader_main.c $(LOADER_C) $(LOADER_S)
 	@echo "Built: modload.xex ($$(wc -c < modload.xex) bytes)"
 
-modply.xex: $(PLAYER_C) $(PLAYER_S)
+modply.xex: include/modplay_cop.h $(PLAYER_C) $(PLAYER_S)
 	cl65 $(CFLAGSPLAY) -t $(TARGET) -m modply.map \
 	     -o modply.xex src/player_main.c $(PLAYER_C) $(PLAYER_S)
 	@echo "Built: modply.xex ($$(wc -c < modply.xex) bytes)"
